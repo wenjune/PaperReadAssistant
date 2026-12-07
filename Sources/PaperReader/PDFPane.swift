@@ -344,15 +344,37 @@ struct PDFKitView: NSViewRepresentable {
                     added.append(a)
                 }
             }
-            // 翻译过的文字：青色波浪线标记，点一下看译文
+            // 翻译过的文字：和高亮、下划线区分开——青色虚线框住每一行，第一行前面挂一个「译」字小标签，点框或标签都能再看译文
             for t in shownTrans {
                 guard let page = doc.page(at: t.page - 1) else { continue }
-                for r in t.rects ?? [] where r.count == 4 {
-                    let a = PDFAnnotation(bounds: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), forType: PDFAnnotationSubtype(rawValue: PDFAnnotationSubtype.underline.rawValue.replacingOccurrences(of: "Underline", with: "Squiggly")), withProperties: nil)
-                    a.color = NSColor.systemTeal.withAlphaComponent(0.9)
+                let lines = (t.rects ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
+                for r in lines {
+                    let a = PDFAnnotation(bounds: r.insetBy(dx: -1.5, dy: -1), forType: .square, withProperties: nil)
+                    a.color = NSColor.systemTeal
+                    a.interiorColor = NSColor.systemTeal.withAlphaComponent(0.08)
+                    let b = PDFBorder()
+                    b.lineWidth = 1
+                    b.style = .dashed
+                    b.dashPattern = [3, 2]
+                    a.border = b
                     a.userName = "tr:" + t.id
                     page.addAnnotation(a)
                     added.append(a)
+                }
+                if let first = lines.max(by: { $0.maxY < $1.maxY }) {
+                    let h = max(11, min(first.height + 2, 14))
+                    let tag = PDFAnnotation(bounds: CGRect(x: first.minX - h - 4, y: first.midY - h / 2, width: h + 2, height: h), forType: .freeText, withProperties: nil)
+                    tag.contents = "译"
+                    tag.font = NSFont.boldSystemFont(ofSize: h * 0.72)
+                    tag.fontColor = .white
+                    tag.color = NSColor.systemTeal
+                    tag.alignment = .center
+                    let nb = PDFBorder()
+                    nb.lineWidth = 0
+                    tag.border = nb
+                    tag.userName = "tr:" + t.id
+                    page.addAnnotation(tag)
+                    added.append(tag)
                 }
             }
         }

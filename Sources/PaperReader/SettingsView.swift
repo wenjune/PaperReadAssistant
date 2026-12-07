@@ -238,7 +238,8 @@ struct PromptSettings: View {
     /// 阅读边界正在编辑、还没保存的内容
     @State private var ruleYes: String?
     @State private var ruleNo: String?
-    @State private var saveTimer: Timer?
+    /// 阅读记忆正在编辑、还没保存的内容
+    @State private var memoryDraft: String?
     /// 看默认提示词（只读）还是当前提示词（可改）
     @State private var showDefault = false
     @State private var version = 0
@@ -253,12 +254,13 @@ struct PromptSettings: View {
 
     var body: some View {
         SplitBox(vertical: false, key: "prompts", fraction: 0.28, minFirst: 180, minSecond: 480) {
-            List(selection: Binding(get: { sel }, set: { if let v = $0 { sel = v } })) {
+            List(selection: Binding(get: { sel }, set: { if let v = $0, v != sel, confirmLeave() { sel = v } })) {
                 Section("阅读记忆") {
                     HStack(spacing: 4) {
                         Text("你读论文的偏好").lineLimit(1)
                         Spacer()
-                        if state.config.readingMemory.isEmpty { Text("空").font(.caption2).foregroundStyle(.secondary) }
+                        if memoryDirty { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
+                        else if state.config.readingMemory.isEmpty { Text("空").font(.caption2).foregroundStyle(.secondary) }
                     }.tag("guide")
                 }
                 Section("阅读边界") {
@@ -277,6 +279,38 @@ struct PromptSettings: View {
             detail.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .id(version)
+        // 关掉设置窗口或切到别的设置页时：有没保存的修改也问一下
+        .onDisappear { if memoryDirty || rulesDirty { _ = confirmLeave(allowCancel: false) } }
+    }
+
+    var memoryDirty: Bool { memoryDraft.map { $0 != state.config.readingMemory } ?? false }
+
+    func saveMemory() {
+        if let d = memoryDraft { state.config.readingMemory = d.trimmingCharacters(in: .whitespacesAndNewlines) }
+        memoryDraft = nil
+    }
+
+    func saveRulesNow() {
+        pl.saveRules(yes: PromptLibrary.lines(ruleYes ?? ""), no: PromptLibrary.lines(ruleNo ?? ""))
+        ruleYes = nil; ruleNo = nil; version += 1
+    }
+
+    /// 离开当前这一项前：有没保存的修改就问是否保存。返回 false 表示留在这里
+    func confirmLeave(allowCancel: Bool = true) -> Bool {
+        let name = sel == "guide" ? "阅读记忆" : sel == "rules" ? "阅读边界" : ""
+        let dirty = sel == "guide" ? memoryDirty : sel == "rules" ? rulesDirty : false
+        guard dirty else { return true }
+        let a = NSAlert()
+        a.messageText = "保存对「\(name)」的修改？"
+        a.informativeText = "不保存的话，这次的修改会丢掉。"
+        a.addButton(withTitle: "保存")
+        a.addButton(withTitle: "不保存")
+        if allowCancel { a.addButton(withTitle: "取消") }
+        switch a.runModal() {
+        case .alertFirstButtonReturn: if sel == "guide" { saveMemory() } else { saveRulesNow() }; return true
+        case .alertSecondButtonReturn: if sel == "guide" { memoryDraft = nil } else { ruleYes = nil; ruleNo = nil }; return true
+        default: return false
+        }
     }
 
     func current(_ id: String) -> Binding<String> {
@@ -291,30 +325,19 @@ struct PromptSettings: View {
         return PromptLibrary.lines(y) != r.yes || PromptLibrary.lines(n) != r.no
     }
 
-    /// 停止输入 0.6 秒后自动保存阅读边界：下一次提问就按新的来
-    func autosaveRules() {
-        saveTimer?.invalidate()
-        saveTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { _ in
-            Task { @MainActor in
-                guard let y = ruleYes, let n = ruleNo else { return }
-                pl.saveRules(yes: PromptLibrary.lines(y), no: PromptLibrary.lines(n))
-            }
-        }
-    }
-
     /// 阅读边界：两个文本框，每行一条
     var rulesDetail: some View {
         let r = pl.rules()
         return VStack(alignment: .leading, spacing: 10) {
             Text("阅读边界").font(.headline)
-            Text("告诉 AI 回答时要怎么写、不要怎么写，对论文阅读、笔记、关联的对话都生效。改完自动保存，下一次提问就按新的来。每行一条，可以改、删默认的，也可以加自己的；你写的内容更新 App 后会保留，以后新增的默认条目会补在后面。")
+            Text("告诉 AI 回答时要怎么写、不要怎么写，对论文阅读、笔记、关联的对话都生效。点「保存」后生效，下一次提问就按新的来。每行一条，可以改、删默认的，也可以加自己的；你写的内容更新 App 后会保留，以后新增的默认条目会补在后面。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("要这样写").font(.callout.weight(.semibold))
-            TextEditor(text: Binding(get: { ruleYes ?? r.yes.joined(separator: "\n") }, set: { ruleYes = $0; if ruleNo == nil { ruleNo = r.no.joined(separator: "\n") }; autosaveRules() }))
+            TextEditor(text: Binding(get: { ruleYes ?? r.yes.joined(separator: "\n") }, set: { ruleYes = $0; if ruleNo == nil { ruleNo = r.no.joined(separator: "\n") } }))
                 .font(.system(size: 13)).frame(minHeight: 120, maxHeight: .infinity)
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.green.opacity(0.35)))
             Text("不要这样写").font(.callout.weight(.semibold))
-            TextEditor(text: Binding(get: { ruleNo ?? r.no.joined(separator: "\n") }, set: { ruleNo = $0; if ruleYes == nil { ruleYes = r.yes.joined(separator: "\n") }; autosaveRules() }))
+            TextEditor(text: Binding(get: { ruleNo ?? r.no.joined(separator: "\n") }, set: { ruleNo = $0; if ruleYes == nil { ruleYes = r.yes.joined(separator: "\n") } }))
                 .font(.system(size: 13)).frame(minHeight: 120, maxHeight: .infinity)
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.red.opacity(0.3)))
             Divider()
@@ -331,10 +354,7 @@ struct PromptSettings: View {
                 }.disabled(!pl.rulesEdited && !rulesDirty)
                 if rulesDirty { Button("撤销未保存的修改") { ruleYes = nil; ruleNo = nil } }
                 Spacer()
-                Button("保存") {
-                    pl.saveRules(yes: PromptLibrary.lines(ruleYes ?? ""), no: PromptLibrary.lines(ruleNo ?? ""))
-                    ruleYes = nil; ruleNo = nil; version += 1
-                }.disabled(!rulesDirty).keyboardShortcut("s")
+                Button("保存") { saveRulesNow() }.disabled(!rulesDirty).keyboardShortcut("s")
             }
         }
     }
@@ -344,21 +364,23 @@ struct PromptSettings: View {
         let run = state.engine.runs.first { $0.kind == "guide" && $0.isActive }
         return VStack(alignment: .leading, spacing: 10) {
             Text("阅读记忆").font(.headline)
-            Text("AI 根据你的使用痕迹（提问、加入笔记的内容、笔记、批注、解释过的概念）总结你读论文时的偏好，每次回答都会参考。只记较上层的习惯，不超过 6 条。你可以直接改，AI 更新时会保留你写的内容。")
+            Text("AI 根据你的使用痕迹（提问、加入笔记的内容、笔记、批注、解释过的概念）总结你读论文时的偏好，每次回答都会参考。只记较上层的习惯，不超过 6 条。你可以直接改，点「保存」后生效；AI 更新时会保留你写的内容。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextEditor(text: $state.config.readingMemory).font(.system(size: 13)).frame(minHeight: 160, maxHeight: .infinity)
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(0.3)))
+            TextEditor(text: Binding(get: { memoryDraft ?? state.config.readingMemory }, set: { memoryDraft = $0 })).font(.system(size: 13)).frame(minHeight: 160, maxHeight: .infinity)
+                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.accentColor.opacity(memoryDirty ? 0.6 : 0.3)))
                 .overlay(alignment: .topLeading) {
-                    if state.config.readingMemory.isEmpty { Text("还没有内容。用一段时间后 AI 会自动总结，也可以点下面的「立即更新」，或者自己写。").font(.callout).foregroundStyle(.tertiary).padding(8).allowsHitTesting(false) }
+                    if (memoryDraft ?? state.config.readingMemory).isEmpty { Text("还没有内容。用一段时间后 AI 会自动总结，也可以点下面的「立即更新」，或者自己写。").font(.callout).foregroundStyle(.tertiary).padding(8).allowsHitTesting(false) }
                 }
             Toggle("每天自动更新一次", isOn: $state.config.guideAuto)
             Divider()
             HStack {
-                Button("立即更新") { state.updateMemory(manual: true) }.disabled(run != nil)
+                Button("立即更新") { if confirmLeave() { state.updateMemory(manual: true) } }.disabled(run != nil).help("让 AI 现在根据使用痕迹更新一次")
                 if run != nil { ProgressView().controlSize(.small) }
-                if !state.config.readingMemory.isEmpty { Button("清空") { state.config.readingMemory = "" } }
+                if !(memoryDraft ?? state.config.readingMemory).isEmpty { Button("清空") { memoryDraft = "" } }
+                if memoryDirty { Button("撤销未保存的修改") { memoryDraft = nil } }
                 Spacer()
                 if state.config.memoryUpdated > 0 { Text("上次更新：" + Date(timeIntervalSince1970: state.config.memoryUpdated).formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary) }
+                Button("保存") { saveMemory() }.disabled(!memoryDirty).keyboardShortcut("s")
             }
         }
     }

@@ -32,4 +32,5 @@
 - 图片 PDF 加文字层：`Engine.autoTextLayer`（原文和译文都检查，`needsTextLayer` 判断一半以上的页没有文字才处理）。
 - 提示词只有"修改"一种操作（`custom.json` 的 edits）；以前的 adds 在启动时由 `PromptLibrary.mergeAdds()` 合并进提示词和阅读边界。多篇对比已删除。
 - GitHub 仓库是 `wenjune/PaperReadAssistant`（以前叫 `wenjune/-`，GitHub 会重定向旧地址），`Updater.repo` 和 `release.sh` 的 `REPO` 要一致。
-- 选中翻译：`TransNote.rects / layer` 记下选中的位置，`PDFKitView.transNotes` 画成青色波浪线（annotation userName 是 "tr:<id>"），点到时 `ReaderPDFView.showTranslation` 在原处弹出 `TransPopover`。可拖动的分隔线统一用 `SplitBox`（Sources/PaperReader/SplitBox.swift），位置存在 UserDefaults 的 `split:<key>`，不要再用 HSplitView / VSplitView。
+- 选中翻译：`TransNote.rects / layer` 记下选中的位置，`PDFKitView.transNotes` 画成青色虚线框加一个「译」字标签（annotation userName 是 "tr:<id>"），点到时 `ReaderPDFView.showTranslation` 在原处弹出 `TransPopover`。可拖动的分隔线统一用 `SplitBox`（Sources/PaperReader/SplitBox.swift），位置存在 UserDefaults 的 `split:<key>`，不要再用 HSplitView / VSplitView。
+- 设置里的文本（阅读边界、阅读记忆）编辑时只改草稿，点「保存」才写入；切换离开时由 `PromptSettings.confirmLeave` 询问。不要做按键即保存，会打断输入。
