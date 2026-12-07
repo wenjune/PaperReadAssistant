@@ -298,6 +298,12 @@ extension Checks {
             var trDone: String?
             await weng.translateSnippet("p_wf", text: "Attention is  all\nyou need", page: 1) { trDone = $0 }.wait()
             check("翻译选中的文字：结果记进翻译笔记，再次选中（空白不同也算同一段）直接取到", trDone == "这是译文" && weng.savedTranslation("p_wf", "attention is all you need") == "这是译文" && wstore.translations("p_wf").count == 1 && weng.savedTranslation("p_wf", "别的句子") == nil)
+            MockLLM.reset()
+            await weng.translateSnippet("p_wf", text: "Attention is all you need", page: 1, rects: [[10, 20, 100, 12]]) { _ in }.wait()
+            let tn = wstore.translations("p_wf").first
+            check("翻译时记下选中的位置（原文上据此画标记），用杂活模型；同一段再翻译不重复记", tn?.rects == [[10, 20, 100, 12]] && wstore.translations("p_wf").count == 1 && MockLLM.seen.allSatisfy { $0.body["model"] as? String != nil })
+            await weng.translateSnippet("p_wf", text: "Attention is all you need", page: 1) { _ in }.wait()
+            check("重新翻译不带位置时保留原来的位置", wstore.translations("p_wf").first?.rects == [[10, 20, 100, 12]])
             if let doc = PDFDocument(url: wstore.pdfURL("p_wf")), let p0 = doc.page(at: 0) {
                 let bl = PDFLayout.blocks(p0)
                 check("版面分析：一页分成若干段落块，正文段落合并了多行", bl.count >= 5 && bl.contains { $0.text.count > 300 } && bl.allSatisfy { $0.rect.width > 0 }, "\(bl.count)")

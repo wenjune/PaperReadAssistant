@@ -56,7 +56,7 @@ final class ReaderPDFView: PDFView {
         if tool == nil, event.clickCount == 1, let page = page(for: p, nearest: false) {
             let pt = convert(p, to: page)
             if let a = page.annotations.first(where: { $0.bounds.insetBy(dx: -1, dy: -2).contains(pt) && (isOwnNote?($0) ?? false) }), let id = a.userName {
-                onNoteHit?(id)
+                if id.hasPrefix("tr:") { showTranslation(String(id.dropFirst(3)), near: a, on: page) } else { onNoteHit?(id) }
                 return
             }
         }
@@ -91,7 +91,31 @@ final class ReaderPDFView: PDFView {
     }
 
     var lookupTranslation: ((String) -> String?)?
-    var onTranslate: ((String, Int, @escaping (String?) -> Void) -> Void)?
+    var onTranslate: ((String, Int, [[Double]], @escaping (String?) -> Void) -> Void)?
+    /// 翻译记录（点标记时显示）和对它的操作：note（加入笔记）/ copy / delete
+    var transByID: ((String) -> TransNote?)?
+    var onTransAction: ((String, TransNote) -> Void)?
+
+    /// 点到原文上的翻译标记：在标记旁边显示原文和译文，可以加入笔记
+    func showTranslation(_ id: String, near a: PDFAnnotation, on page: PDFPage) {
+        FloatingBar.shared.close()
+        guard let w = window, let t = transByID?(id) else { return }
+        let r = w.convertToScreen(convert(convert(a.bounds, from: page), to: nil))
+        let view = TransPopover(note: t) { [weak self] key in
+            FloatingBar.shared.close()
+            self?.onTransAction?(key, t)
+        }
+        FloatingBar.shared.show(view, at: CGPoint(x: r.midX, y: r.minY - 5), below: true, parent: w)
+    }
+
+    /// 当前选区每一行的位置（只取第一页），翻译时记下来，原文上据此画标记
+    var selectionRects: [[Double]] {
+        guard let sel = currentSelection, let first = sel.selectionsByLine().first?.pages.first else { return [] }
+        return sel.selectionsByLine().filter { $0.pages.first == first }.map { l in
+            let b = l.bounds(for: first)
+            return [b.minX, b.minY, b.width, b.height].map { Double($0) }
+        }
+    }
 
     /// 选中文字后在选区旁边弹出操作条。
     /// 位置全部用屏幕坐标算：选区每一行换算到屏幕上，面板贴在离鼠标松开处最近的那一行外侧（往下选在下方，往上选在上方）。
@@ -112,13 +136,19 @@ final class ReaderPDFView: PDFView {
         let x = min(max(up.x, line.minX), line.maxX)
         let model = SelBarModel()
         model.translation = lookupTranslation?(s.text) ?? ""
+        let pdfRects = selectionRects
         let translate: () -> Void = { [weak self] in
             guard !model.busy else { return }
             model.busy = true
-            self?.onTranslate?(s.text, s.page) { t in model.busy = false; model.translation = t ?? "翻译失败，请再试一次" }
+            self?.onTranslate?(s.text, s.page, pdfRects) { t in model.busy = false; model.translation = t ?? "翻译失败，请再试一次" }
         }
         let view = SelectionBar(model: model) { [weak self] key in
             if key == "translate" { translate(); return }
+            if key == "trnote" {
+                FloatingBar.shared.close()
+                self?.onTransAction?("note", TransNote(text: s.text, translation: model.translation, page: s.page))
+                return
+            }
             FloatingBar.shared.close()
             self?.onAction?(key, s.text, s.page)
         }
@@ -183,7 +213,10 @@ struct PDFKitView: NSViewRepresentable {
     var onNoteClick: (String) -> Void = { _ in }
     var tool: String? = nil
     var translationFor: (String) -> String? = { _ in nil }
-    var onTranslate: (String, Int, @escaping (String?) -> Void) -> Void = { _, _, done in done(nil) }
+    var onTranslate: (String, Int, [[Double]], @escaping (String?) -> Void) -> Void = { _, _, _, done in done(nil) }
+    /// 翻译记录：有位置的在页面上画标记
+    var transNotes: [TransNote] = []
+    var onTransAction: (String, TransNote) -> Void = { _, _ in }
     /// 左右对照时用来同步页码
     var syncPage: Int? = nil
     var onPage: (Int) -> Void = { _ in }
@@ -207,6 +240,8 @@ struct PDFKitView: NSViewRepresentable {
         v.onNoteHit = { [weak c] id in c?.parent?.onNoteClick(id) }
         v.lookupTranslation = translationFor
         v.onTranslate = onTranslate
+        v.transByID = { [weak c] id in c?.shownTrans.first { $0.id == id } }
+        v.onTransAction = onTransAction
         v.isOwnNote = { [weak c] a in c?.added.contains(a) ?? false }
         if v.tool != tool { v.tool = tool; v.window?.invalidateCursorRects(for: v) }
         if c.url != url {
@@ -259,7 +294,7 @@ struct PDFKitView: NSViewRepresentable {
             c.lastTarget = nil
             c.matches = []
         }
-        if c.shownNotes != notes { c.shownNotes = notes; c.renderNotes() }
+        if c.shownNotes != notes || c.shownTrans != transNotes { c.shownNotes = notes; c.shownTrans = transNotes; c.renderNotes() }
         if let sp = syncPage, let doc = v.document, let cur = v.currentPage, doc.index(for: cur) != sp, let pg = doc.page(at: sp) { v.go(to: pg) }
         if let t = target, c.lastTarget != t.id { c.lastTarget = t.id; c.jump(t) }
         if regionMode != (c.overlay != nil) { c.setOverlay(regionMode) }
@@ -277,6 +312,7 @@ struct PDFKitView: NSViewRepresentable {
         var matchIndex = 0
         var lastFind = ""
         var shownNotes: [PDFNote] = []
+        var shownTrans: [TransNote] = []
         var added: [PDFAnnotation] = []
         var token: NSObjectProtocol?
         var pageToken: NSObjectProtocol?
@@ -304,6 +340,17 @@ struct PDFKitView: NSViewRepresentable {
                     let a = PDFAnnotation(bounds: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), forType: type, withProperties: nil)
                     a.color = Self.color(n.color).withAlphaComponent(n.kind == "highlight" ? 0.45 : 0.9)
                     a.userName = n.id
+                    page.addAnnotation(a)
+                    added.append(a)
+                }
+            }
+            // 翻译过的文字：青色波浪线标记，点一下看译文
+            for t in shownTrans {
+                guard let page = doc.page(at: t.page - 1) else { continue }
+                for r in t.rects ?? [] where r.count == 4 {
+                    let a = PDFAnnotation(bounds: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]), forType: PDFAnnotationSubtype(rawValue: PDFAnnotationSubtype.underline.rawValue.replacingOccurrences(of: "Underline", with: "Squiggly")), withProperties: nil)
+                    a.color = NSColor.systemTeal.withAlphaComponent(0.9)
+                    a.userName = "tr:" + t.id
                     page.addAnnotation(a)
                     added.append(a)
                 }
@@ -473,7 +520,9 @@ struct PDFPane: View {
                    onMark: { n, edit in var n = n; n.layer = translated ? "tr" : nil; state.engine.addNote(pid, n); if edit { editing = n.id; showNotes = true } },
                    onNoteClick: { id in editing = id; showNotes = true }, tool: tool,
                    translationFor: { state.engine.savedTranslation(pid, $0) },
-                   onTranslate: { text, page, done in state.engine.translateSnippet(pid, text: text, page: page) { done($0) } })
+                   onTranslate: { text, page, rects, done in state.engine.translateSnippet(pid, text: text, page: page, rects: rects, layer: translated ? "tr" : nil) { done($0) } },
+                   transNotes: d.translations.filter { ($0.layer == "tr") == translated && $0.rects != nil },
+                   onTransAction: { key, t in transAction(pid, key, t) })
             .id(pid + (translated ? ":tr" : "") + ":\(state.engine.pdfVersion)")
     }
 
@@ -549,11 +598,27 @@ pdfView(pid, d, translated: viewMode == 1 && hasTranslated(pid))
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// 翻译记录的操作：加入笔记、复制译文、删除标记
+    func transAction(_ pid: String, _ key: String, _ t: TransNote) {
+        switch key {
+        case "note":
+            state.flushNotes()
+            state.engine.appendToNotes(pid, "> " + t.text.replacingOccurrences(of: "\n", with: "\n> ") + "【P\(t.page)】\n\n译文：" + t.translation)
+            state.show("已加入笔记")
+        case "copy":
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(t.translation, forType: .string)
+            state.show("已复制译文")
+        case "delete": state.engine.deleteTranslation(pid, t.id)
+        default: break
+        }
+    }
+
     func handle(_ key: String, _ text: String, _ page: Int) {
         switch key {
         case "ask": state.ask(text)
         case "explain": state.quote = text; if state.tab != "read" { state.setTab("read") }; state.send("用通俗的话解释这段内容（原文第 \(page) 页），并说明它在论文里的作用。")
-        case "translate": if let pid = state.currentID { state.engine.translateSnippet(pid, text: text, page: page) { t in if let t { state.show("译文：" + String(t.prefix(80))) } } }
+        case "translate": break   // 翻译在原文选中的位置显示（见 ReaderPDFView.showSelectionBar）
         case "excerpt": state.excerpt(text, page: page)
         default: break
         }
@@ -751,6 +816,31 @@ struct AnnotTools: View {
 }
 
 
+/// 点原文上的翻译标记后显示：原文、译文，以及加入笔记、复制、删除标记
+struct TransPopover: View {
+    var note: TransNote
+    var act: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(note.text).font(.caption).foregroundStyle(.secondary).lineLimit(6).textSelection(.enabled)
+            Divider()
+            Text(note.translation).font(.callout).textSelection(.enabled).lineLimit(16).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 6) {
+                Button("加入笔记") { act("note") }
+                Button("复制译文") { act("copy") }
+                Spacer()
+                Button("删除标记") { act("delete") }.foregroundStyle(.red)
+            }.controlSize(.small)
+        }
+        .frame(width: 340, alignment: .leading)
+        .padding(10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.15)))
+        .padding(6)
+    }
+}
+
 final class SelBarModel: ObservableObject {
     @Published var translation = ""
     @Published var busy = false
@@ -781,6 +871,12 @@ struct SelectionBar: View {
                 Divider()
                 Text(model.translation).font(.callout).textSelection(.enabled).lineLimit(16)
                     .frame(width: 340, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                if !model.busy {
+                    HStack(spacing: 6) {
+                        Button("加入笔记") { act("trnote") }.controlSize(.small)
+                        Text("原文上已加标记，以后点标记就能再看").font(.caption2).foregroundStyle(.tertiary)
+                    }
+                }
             }
         }
         .padding(9)

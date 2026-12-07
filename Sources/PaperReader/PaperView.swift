@@ -7,19 +7,12 @@ struct PaperView: View {
     @EnvironmentObject var state: AppState
 
     var body: some View {
-        HSplitView {
-            VStack(spacing: 0) {
-                if state.openTabs.count > 1 { TabStrip() }
-                HeaderView()
-                TabBar()
-                Divider()
-                // 内容区占剩下的空间
-                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .overlay(alignment: .top) { content.frame(maxWidth: .infinity, maxHeight: .infinity) }
-                    .clipped()
+        Group {
+            if state.showPDF {
+                SplitBox(vertical: false, key: "pdf", fraction: 0.5, minFirst: 380, minSecond: 360) { main } second: { PDFPane() }
+            } else {
+                main
             }
-            .frame(minWidth: 380)
-            if state.showPDF { PDFPane().frame(minWidth: 360, idealWidth: 560) }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             _ = providers.first?.loadObject(ofClass: URL.self) { url, _ in
@@ -27,6 +20,19 @@ struct PaperView: View {
                 Task { @MainActor in state.importFile(url, into: state.detail?.hasText == true ? nil : state.currentID) }
             }
             return true
+        }
+    }
+
+    var main: some View {
+        VStack(spacing: 0) {
+            if state.openTabs.count > 1 { TabStrip() }
+            HeaderView()
+            TabBar()
+            Divider()
+            // 内容区占剩下的空间
+            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .top) { content.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                .clipped()
         }
     }
 
@@ -320,9 +326,10 @@ struct NotesTab: View {
     var body: some View {
         if let pid = state.currentID {
             let t = state.detail?.threads.first { $0.id == "notes" } ?? state.engine.thread(pid, kind: "notes")
-            VSplitView {
-                notesPane(pid).frame(minHeight: 140, idealHeight: 380).padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
-                ChatPanel(pid: pid, thread: t, tools: AnyView(tools(pid, t))).frame(minHeight: 170, idealHeight: 260)
+            SplitBox(key: "notes", fraction: 0.55, minFirst: 120, minSecond: 170) {
+                notesPane(pid).padding(.horizontal, 20).padding(.top, 10).padding(.bottom, 6)
+            } second: {
+                ChatPanel(pid: pid, thread: t, tools: AnyView(tools(pid, t)))
             }
             .onAppear(perform: load)
             .onChange(of: state.currentID) { _, _ in load() }

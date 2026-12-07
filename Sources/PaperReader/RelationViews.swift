@@ -324,7 +324,7 @@ struct LinksTab: View {
             let links = state.store.links(pid)
             let running = state.engine.activeRun(pid, "links") != nil
             let t = state.detail?.threads.first { $0.id == "links" } ?? state.engine.thread(pid, kind: "links")
-            VSplitView {
+            SplitBox(key: "links", fraction: 0.6, minFirst: 140, minSecond: 170) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Picker("", selection: $mode) { Text("列表").tag(0); Text("关系图").tag(1) }.pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -342,9 +342,9 @@ struct LinksTab: View {
                         Text("让 AI 整理这篇论文和其他工作、理论之间的关系：\n用到了哪些理论和方法，接着谁的工作做，和谁对比，值得接着读哪几篇。").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.padding(.horizontal, 20).padding(.vertical, 12).frame(minHeight: 160, idealHeight: 380)
+            }.padding(.horizontal, 20).padding(.vertical, 12)
+            } second: {
             ChatPanel(pid: pid, thread: t, tools: t.messages.isEmpty ? nil : AnyView(HStack { Spacer(); Button("清空对话") { state.clearThread(t.id) }.buttonStyle(.link).font(.caption) }))
-                .frame(minHeight: 170, idealHeight: 260)
             }
         }
     }
@@ -414,10 +414,10 @@ struct GraphPage: View {
                 }
             }.padding(.horizontal, 14).padding(.vertical, 8)
             Divider()
-            HSplitView {
+            SplitBox(vertical: false, key: "graph", fraction: 0.68, minFirst: 420, minSecond: 260) {
                 GraphCanvas(graph: g, positions: Relations.layout(g), selected: $selected, menu: { n in AnyView(NodeMenu(node: n, pid: contextPaper(n, all), all: all).environmentObject(state)) })
-                    .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
-                inspector(g, all).frame(minWidth: 260, idealWidth: 320, maxWidth: 420, maxHeight: .infinity)
+            } second: {
+                inspector(g, all)
             }
         }
         .frame(minWidth: 760, minHeight: 480)

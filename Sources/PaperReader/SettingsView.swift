@@ -238,6 +238,7 @@ struct PromptSettings: View {
     /// 阅读边界正在编辑、还没保存的内容
     @State private var ruleYes: String?
     @State private var ruleNo: String?
+    @State private var saveTimer: Timer?
     /// 看默认提示词（只读）还是当前提示词（可改）
     @State private var showDefault = false
     @State private var version = 0
@@ -251,7 +252,7 @@ struct PromptSettings: View {
                         "_translate.md": "翻译选中的文字", "_translate_page.md": "翻译全文", "_translate_terms.md": "翻译术语表"]
 
     var body: some View {
-        HSplitView {
+        SplitBox(vertical: false, key: "prompts", fraction: 0.28, minFirst: 180, minSecond: 480) {
             List(selection: Binding(get: { sel }, set: { if let v = $0 { sel = v } })) {
                 Section("阅读记忆") {
                     HStack(spacing: 4) {
@@ -271,8 +272,9 @@ struct PromptSettings: View {
                 Section("系统流程（只读）") {
                     ForEach(pl.systemFiles(), id: \.self) { f in Text(Self.names[f] ?? f).lineLimit(1).foregroundStyle(.secondary).tag("sys:" + f) }
                 }
-            }.frame(minWidth: 200, idealWidth: 220, maxWidth: 260)
-            detail.padding(12).frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        } second: {
+            detail.padding(12).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .id(version)
     }
@@ -289,19 +291,30 @@ struct PromptSettings: View {
         return PromptLibrary.lines(y) != r.yes || PromptLibrary.lines(n) != r.no
     }
 
+    /// 停止输入 0.6 秒后自动保存阅读边界：下一次提问就按新的来
+    func autosaveRules() {
+        saveTimer?.invalidate()
+        saveTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: false) { _ in
+            Task { @MainActor in
+                guard let y = ruleYes, let n = ruleNo else { return }
+                pl.saveRules(yes: PromptLibrary.lines(y), no: PromptLibrary.lines(n))
+            }
+        }
+    }
+
     /// 阅读边界：两个文本框，每行一条
     var rulesDetail: some View {
         let r = pl.rules()
         return VStack(alignment: .leading, spacing: 10) {
             Text("阅读边界").font(.headline)
-            Text("告诉 AI 回答时要怎么写、不要怎么写，对论文阅读、笔记、关联的对话都生效。每行一条，可以改、删默认的，也可以加自己的；你写的内容更新 App 后会保留，以后新增的默认条目会补在后面。")
+            Text("告诉 AI 回答时要怎么写、不要怎么写，对论文阅读、笔记、关联的对话都生效。改完自动保存，下一次提问就按新的来。每行一条，可以改、删默认的，也可以加自己的；你写的内容更新 App 后会保留，以后新增的默认条目会补在后面。")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("要这样写").font(.callout.weight(.semibold))
-            TextEditor(text: Binding(get: { ruleYes ?? r.yes.joined(separator: "\n") }, set: { ruleYes = $0; if ruleNo == nil { ruleNo = r.no.joined(separator: "\n") } }))
+            TextEditor(text: Binding(get: { ruleYes ?? r.yes.joined(separator: "\n") }, set: { ruleYes = $0; if ruleNo == nil { ruleNo = r.no.joined(separator: "\n") }; autosaveRules() }))
                 .font(.system(size: 13)).frame(minHeight: 120, maxHeight: .infinity)
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.green.opacity(0.35)))
             Text("不要这样写").font(.callout.weight(.semibold))
-            TextEditor(text: Binding(get: { ruleNo ?? r.no.joined(separator: "\n") }, set: { ruleNo = $0; if ruleYes == nil { ruleYes = r.yes.joined(separator: "\n") } }))
+            TextEditor(text: Binding(get: { ruleNo ?? r.no.joined(separator: "\n") }, set: { ruleNo = $0; if ruleYes == nil { ruleYes = r.yes.joined(separator: "\n") }; autosaveRules() }))
                 .font(.system(size: 13)).frame(minHeight: 120, maxHeight: .infinity)
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Color.red.opacity(0.3)))
             Divider()

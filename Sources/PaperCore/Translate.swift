@@ -11,6 +11,13 @@ public struct TransNote: Codable, Identifiable, Hashable, Sendable {
     public var translation: String
     public var page: Int
     public var time = Date().timeIntervalSince1970
+    /// 选中时每一行的位置（PDF 页面坐标 [x, y, 宽, 高]），原文上据此画出标记，点标记再看译文
+    public var rects: [[Double]]?
+    /// 标在哪个版本上：nil 是原文，"tr" 是译文 PDF
+    public var layer: String?
+    public init(text: String, translation: String, page: Int, rects: [[Double]]? = nil, layer: String? = nil) {
+        self.text = text; self.translation = translation; self.page = page; self.rects = rects; self.layer = layer
+    }
 }
 
 struct UncheckedBox<T>: @unchecked Sendable { let v: T; init(_ v: T) { self.v = v } }
@@ -232,15 +239,16 @@ extension Engine {
 
     /// 中英互译选中的文字，结果记进翻译笔记
     @discardableResult
-    public func translateSnippet(_ pid: String, text: String, page: Int, onDone: @escaping @MainActor (String?) -> Void) -> LiveRun {
+    public func translateSnippet(_ pid: String, text: String, page: Int, rects: [[Double]]? = nil, layer: String? = nil, onDone: @escaping @MainActor (String?) -> Void) -> LiveRun {
         start(kind: "translate", pid: pid, title: "翻译选中的文字", key: "\(pid):tr:\(Engine.transKey(text).hashValue)") { [unowned self] run in
             do {
                 let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_translate.md")), LLMMessage(role: "user", text: String(text.prefix(6000)))])
                 let t = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !t.isEmpty else { throw LLMError.empty }
                 let k = Engine.transKey(text)
+                let old = self.store.translations(pid).last { Engine.transKey($0.text) == k }
                 var all = self.store.translations(pid).filter { Engine.transKey($0.text) != k }
-                all.append(TransNote(text: text, translation: t, page: page))
+                all.append(TransNote(text: text, translation: t, page: page, rects: rects ?? old?.rects, layer: rects == nil ? old?.layer : layer))
                 self.store.saveTranslations(pid, all)
                 self.onPaperChanged?(pid)
                 onDone(t)
