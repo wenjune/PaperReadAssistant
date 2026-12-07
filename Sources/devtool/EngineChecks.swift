@@ -103,7 +103,7 @@ extension Checks {
         MockLLM.reset()
         let dg = eng.makeDigest(m.id)
         await dg.wait()
-        check("论文档案：生成一次，一段话总结写进列表摘要", dg.status == .done && store.digest(m.id).contains("## 章节") && store.readString(m.id, "summary.txt").hasPrefix("只用注意力机制做序列转换") && MockLLM.seen.count == 1, dg.error)
+        check("论文档案：生成一次；不写列表里的概览（概览根据阅读对话总结）", dg.status == .done && store.digest(m.id).contains("## 章节") && store.readString(m.id, "summary.txt").isEmpty && MockLLM.seen.count == 1, dg.error)
         check("论文档案里取一段话总结", Store.digestSummary("## 一段话总结\n做了 X。\n\n## 章节\n- P1") == "做了 X。")
 
         // 论文阅读：对话
@@ -123,6 +123,8 @@ extension Checks {
         let th1b = store.threads(m.id).first { $0.id == t1.id }
         check("追问建议单独保存，不混在回答里；用户提问只认发送的消息", th1b?.suggestions == ["位置编码为什么用正弦？", "多头注意力有什么用？"] && th1b?.messages.last?.content.contains("位置编码为什么") == false && store.usage().last?.text == "核心方法是什么？")
         check("论文日志记下这一轮的要点", store.paperLog(m.id).last?.text == "问核心方法；答只用注意力")
+        check("阅读对话顺带更新论文概览（只根据读过、问过的内容），列表和标题下面显示它", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换，研究者关心核心方法。"
+              && MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("<这一轮>") }).contains("<现有概览>"))
         check("追问和日志用杂活模型（没配时是论文阅读模型）", MockLLM.seen.contains { MockLLM.userText($0).contains("<这一轮>") })
 
         // 第二个对话：和第一个的开头完全一样（可以命中缓存），能看到论文日志

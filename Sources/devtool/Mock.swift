@@ -197,7 +197,7 @@ final class MockLLM: URLProtocol {
         if sys0.contains("为这篇论文写一份\"论文档案\"") || sys0.contains("论文档案\"。之后研究者") {
             text = "## 一段话总结\n只用注意力机制做序列转换，训练更快、翻译更好；长序列代价高。\n\n## 章节\n- P1–2 引言：为什么不用循环网络\n- P3–5 模型：编码器和解码器\n\n## 图表\n- 图1（P3）：模型结构\n\n## 关键术语\n- 自注意力（self-attention）：每个词看所有词"
         }
-        if sys0.contains("根据研究者和 AI 刚才的一轮问答") { text = #"{"log": "问核心方法；答只用注意力", "next": ["位置编码为什么用正弦？", "多头注意力有什么用？"]}"# }
+        if sys0.contains("根据研究者和 AI 刚才的一轮问答") { text = user.contains("请同时给出 overview") ? #"{"log": "问核心方法；答只用注意力", "next": ["位置编码为什么用正弦？", "多头注意力有什么用？"], "overview": "只用注意力机制做序列转换，研究者关心核心方法。"}"# : #"{"log": "问核心方法；答只用注意力", "next": ["位置编码为什么用正弦？", "多头注意力有什么用？"]}"# }
         if sys0.contains("把下面一段较早的对话压缩成摘要") { text = "- 研究者问过核心方法，结论是只用注意力【P2】" }
         if sys0.contains("更新一份\"阅读记忆\"") || sys0.contains("阅读记忆\"：记下") { text = MockLLM.longMemory ? String(repeating: "- 很长的一条偏好说明，写了很多很多内容。\n", count: 20) : "- 先讲直觉再讲公式\n- 关心方法的适用边界\n- 熟悉三维重建，不熟悉传播学" }
         if user.contains("<本次任务>"), user.contains("<当前笔记>"), user.contains("整理") {

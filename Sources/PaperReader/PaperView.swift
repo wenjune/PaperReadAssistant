@@ -431,15 +431,11 @@ struct HeaderView: View {
                 if d.hasText { PersonaLine(pid: pid, persona: d.persona) }
                 if let run = state.engine.activeRun(pid, "local") ?? state.engine.activeRun(pid, "fetch") ?? state.engine.activeRun(pid, "openreview") { FetchLine(run: run) }
                 if !d.summary.isEmpty {
-                    // 论文档案里的一段话总结：快速知道这篇论文做了什么
+                    // 论文概览：根据阅读对话总结，读过、问过的论文才有
                     Text(d.summary).font(.callout).foregroundStyle(.primary.opacity(0.8))
                         .lineLimit(7).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                         .padding(.vertical, 6).padding(.horizontal, 10)
                         .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                } else if d.hasText, state.engine.activeRun(pid, "digest") != nil {
-                    HStack(spacing: 6) { ProgressView().controlSize(.small); Text("正在通读全文，生成论文概要…").font(.caption).foregroundStyle(.secondary) }
-                } else if d.hasText, state.config.isConfigured {
-                    Button("生成论文概要") { state.engine.makeDigest(pid); state.syncBusy() }.controlSize(.small).help("通读全文，写一段话总结，并整理章节、图表和关键术语，之后提问时 AI 会先看它")
                 } else if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             }
             .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 10)

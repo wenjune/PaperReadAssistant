@@ -171,7 +171,7 @@ extension Engine {
 
     // MARK: 论文档案
 
-    /// 生成论文档案（每篇一次）。一段话总结同时写进 summary.txt，列表和标题下面显示它
+    /// 生成论文档案（章节、图表、关键术语的索引）。不再自动生成；有的话对话会带上
     @discardableResult
     public func makeDigest(_ pid: String) -> LiveRun {
         start(kind: "digest", pid: pid, title: "生成论文档案", key: "\(pid):digest") { [unowned self] run in
@@ -189,8 +189,8 @@ extension Engine {
         let text = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = Store.digestSummary(text)
         guard !summary.isEmpty else { throw FetchError.failed("论文档案的格式不对，可以再试一次") }
+        // 列表和标题下面的概览不从这里来，而是根据阅读对话总结（见 afterAnswer）
         store.writeString(pid, "digest.md", text + "\n")
-        store.writeString(pid, "summary.txt", CiteParser.citeRx.replace(summary, "").trimmingCharacters(in: .whitespacesAndNewlines))
         onPaperChanged?(pid)
     }
 
@@ -264,8 +264,8 @@ extension Engine {
             let kind = thread.kind
             let role = image == nil ? "strong" : "vision"
             // 笔记、关联的对话：模型确认支持缓存时带全文（和阅读对话共用缓存），否则只带档案和相关的几页
-            if kind != "read", self.store.digest(pid).isEmpty, !self.cachingKnown(role) { try? await self.buildDigest(run, pid) }
-            let full = kind == "read" || self.cachingKnown(role) || self.store.digest(pid).isEmpty
+            // 笔记、关联的对话：模型确认支持缓存时带全文（和阅读对话共用缓存），否则只带相关的几页
+            let full = kind == "read" || self.cachingKnown(role)
             let digest = self.store.digest(pid).trimmingCharacters(in: .whitespacesAndNewlines)
             var paperBlock = "<论文信息>\n\(Engine.metaBlock(meta))\n共 \(info.nPages) 页\n</论文信息>"
             if !digest.isEmpty { paperBlock += "\n\n<论文档案>\n\(digest.prefix(6000))\n</论文档案>" }
@@ -374,12 +374,13 @@ extension Engine {
             }
             // 只记研究者自己打的问题；按钮发出的固定要求（一键整理、解释概念等）不算 TA 的偏好
             if !message.isEmpty, display == nil { self.store.logUsage("question", message, paper: pid) }
-            self.afterAnswer(pid, tid, source: kind == "notes" ? "笔记" : kind == "links" ? "关联" : title, question: shown, answer: answer)
+            self.afterAnswer(pid, tid, kind: kind, source: kind == "notes" ? "笔记" : kind == "links" ? "关联" : title, question: shown, answer: answer)
         }
     }
 
     /// 回答之后：杂活模型写一行日志、想几个追问；对话太长时压缩较早的部分
-    func afterAnswer(_ pid: String, _ tid: String, source: String, question: String, answer: String) {
+    /// 回答之后：杂活模型写一行日志、想几个追问；阅读对话还顺带更新这篇论文的概览（只根据读过、问过的内容，读得越多越完整）
+    func afterAnswer(_ pid: String, _ tid: String, kind: String = "read", source: String, question: String, answer: String) {
         start(kind: "followup", pid: pid, module: tid, title: "整理这一轮问答", key: "\(pid):followup:\(tid)") { [unowned self] run in
             let digestSummary = Store.digestSummary(self.store.digest(pid))
             let recent = (self.store.threads(pid).first { $0.id == tid }?.messages ?? []).filter { $0.role == "user" }.suffix(6).map { "- \($0.content.prefix(80))" }
@@ -388,11 +389,19 @@ extension Engine {
             if !memory.isEmpty { user += "\n\n研究者的阅读记忆：\n\(memory.prefix(600))" }
             if !recent.isEmpty { user += "\n\n这个对话里研究者问过：\n" + recent.joined(separator: "\n") }
             user += "\n\n<这一轮>\n研究者：\(question.prefix(600))\n\nAI：\(answer.prefix(3500))\n</这一轮>"
+            let oldOverview = self.store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
+            if kind == "read" { user += "\n\n<现有概览>\n\(oldOverview.isEmpty ? "（还没有）" : oldOverview)\n</现有概览>\n这是阅读对话，请同时给出 overview。" }
             if let c = try? await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_followup.md")), LLMMessage(role: "user", text: user)]),
                let data = Engine.jsonObjectData(c.result.text), let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
                 if let line = obj["log"] as? String { self.store.appendLog(pid, source: source, line) }
                 let next = (obj["next"] as? [String] ?? []).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { $0.count >= 4 }.prefix(3)
                 if self.config.followUps, !next.isEmpty { self.updateThread(pid, tid) { $0.suggestions = Array(next) } }
+                if kind == "read", let ov = (obj["overview"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), ov.count >= 10, ov != oldOverview {
+                    self.store.writeString(pid, "summary.txt", String(CiteParser.citeRx.replace(ov, "").prefix(320)))
+                    self.onPaperChanged?(pid)
+                    // 第一次有概览：顺便看一下文件夹是否合适、整理这篇论文的关联
+                    if oldOverview.isEmpty { self.organize([pid]); if self.store.links(pid) == nil { self.extractLinks(pid) } }
+                }
             } else {
                 self.store.appendLog(pid, source: source, "问：" + String(question.prefix(60)))
             }

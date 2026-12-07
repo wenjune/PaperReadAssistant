@@ -684,6 +684,8 @@ extension Checks {
             let askBody = MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }?.body
             check("请求里只发模型支持的档位", askBody?["model"] as? String == "mock-strong" && ccfg.role("fast").effort == "low" && ceng.config.effectiveEffort(ccfg.role("fast")) == "low")
             for _ in 0..<300 where ceng.activeRun("p_caps", "followup:\(ctid)") != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+            // 第一次有概览后会顺带做 AI 分类和整理关联，等它们做完再换模型
+            for _ in 0..<500 where ceng.activeCount > 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
             // 杂活单独指定模型：翻译、分类、整理关联、追问建议走它；对话还是论文阅读的模型
             var ucfg = ccfg
             ucfg.roles["util"] = RoleConfig(provider: "po", model: "mock-util")

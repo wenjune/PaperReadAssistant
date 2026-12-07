@@ -132,6 +132,16 @@ final class AppState: ObservableObject {
         PromptLibrary(store: store).retireOverrides()
         PromptLibrary(store: store).migrateAdditions()
         PromptLibrary(store: store).mergeAdds()
+        // 论文概览改成根据阅读对话总结：自动通读生成、但还没读过（没有提问）的论文，去掉概览（每个资料库一次）
+        let overviewMark = store.root.appendingPathComponent(".overview-from-reading")
+        if !FileManager.default.fileExists(atPath: overviewMark.path) {
+            for pid in store.library().order {
+                let sum = store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !sum.isEmpty, sum.prefix(30) == Store.digestSummary(store.digest(pid)).prefix(30), !store.threads(pid).contains(where: { $0.kind == "read" && !$0.messages.isEmpty }) else { continue }
+                try? FileManager.default.removeItem(at: store.paperDir(pid).appendingPathComponent("summary.txt"))
+            }
+            try? Data().write(to: overviewMark)
+        }
         // 论文阅读改成对话：清掉以前生成的速读、精读和思维导图（每个资料库一次）
         let cleaned = store.root.appendingPathComponent(".cleaned-reading-v14")
         if !FileManager.default.fileExists(atPath: cleaned.path) { store.cleanRetiredAnalyses(); try? Data().write(to: cleaned) }
@@ -370,7 +380,6 @@ final class AppState: ObservableObject {
         reloadDetail()
         let saved = UserDefaults.standard.string(forKey: "tab:\(pid)")
         self.tab = tab ?? (AppState.tabs.contains { $0.0 == saved } ? saved! : "read")
-        engine.ensureDigest(pid)
         // 以前的翻译记录补上原文上的标记
         if store.hasPDF(pid) { DispatchQueue.main.async { [weak self] in self?.engine.locateTranslations(pid) } }
         if showPDF, !store.hasPDF(pid) { ensurePDFForViewing() }
@@ -407,8 +416,6 @@ final class AppState: ObservableObject {
         refreshRow(pid)
         if pid == currentID {
             reloadDetail()
-            // 正在看的论文刚取到全文：生成论文档案（一段话总结）
-            if detail?.hasText == true, detail?.digest.isEmpty == true { engine.ensureDigest(pid) }
         }
         engine.scheduleSync(pid)
     }
