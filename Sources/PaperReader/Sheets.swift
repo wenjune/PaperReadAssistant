@@ -100,7 +100,7 @@ struct SearchSheet: View {
     @State private var task: Task<Void, Never>?
 
     var body: some View {
-        SheetFrame(title: "全库搜索", width: 720, height: 560) {
+        SheetFrame(title: "资料库检索", width: 720, height: 560) {
             TextField("搜索标题、标签、一段话总结、笔记、批注和对话", text: $query).textFieldStyle(.roundedBorder)
                 .onChange(of: query) { _, q in
                     task?.cancel()
@@ -235,7 +235,7 @@ struct EditMetaSheet: View {
 
 struct JobsPopover: View {
     @EnvironmentObject var state: AppState
-    static let kind = ["batch": "批量", "digest": "论文档案", "followup": "追问建议", "fetch": "获取全文", "chat": "回答", "find": "找论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
+    static let kind = ["batch": "批量", "digest": "论文档案", "followup": "追问建议", "fetch": "获取全文", "chat": "回答", "find": "检索论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -303,8 +303,6 @@ struct DiscoverSheet: View {
     @State private var showProcess = false
     @State private var findToken = 0
     @State private var showReport = true
-    @State private var showKey = false
-    @State private var oaKey = ""
     @State private var category = "cs.CV"
     @State private var days = 1
     @State private var venue = "CVPR"
@@ -325,24 +323,16 @@ struct DiscoverSheet: View {
     }
 
     var body: some View {
-        SheetFrame(title: "找论文", width: 940, height: 700) {
+        SheetFrame(title: "检索论文", width: 940, height: 700) {
             HStack {
                 Picker("", selection: $source) {
-                    Text("按要求找论文").tag("find")
+                    Text("按需求检索").tag("find")
                     Text("arXiv 每日新论文").tag("daily")
-                    Text("顶会顶刊（arXiv 开放获取）").tag("venue")
+                    Text("顶级会议与期刊（arXiv 开放获取）").tag("venue")
                     Text("CVF 官方录用列表").tag("cvf")
                 }.labelsHidden().frame(width: 230)
                 if source == "find" {
                     Spacer()
-                    Button("OpenAlex Key…") { oaKey = state.secrets.key(for: "openalex"); showKey = true }.controlSize(.small)
-                        .popover(isPresented: $showKey) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("不填也能用：没有 Key 时和同一网络的人共用每天约 100 次检索。在 openalex.org 注册可以拿到免费的 Key，每天约 1000 次。").font(.caption).frame(width: 300, alignment: .leading)
-                                SecureField("OpenAlex Key（可选）", text: $oaKey).textFieldStyle(.roundedBorder)
-                                Button("保存") { state.secrets.setKey(oaKey.trimmingCharacters(in: .whitespacesAndNewlines), for: "openalex"); showKey = false }
-                            }.padding(12)
-                        }
                 } else if source == "daily" {
                     Picker("", selection: $category) { ForEach(Discover.categories, id: \.id) { Text("\($0.id) \($0.name)").tag($0.id) } }.labelsHidden().frame(width: 170)
                     Picker("", selection: $days) { Text("最新一天").tag(1); Text("最近 3 天").tag(3); Text("最近 7 天").tag(7) }.labelsHidden().frame(width: 110)
@@ -410,7 +400,7 @@ struct DiscoverSheet: View {
                 .help("按关键词：输入关键词或一句话要求，大模型联网多轮检索并筛选。按标题：输入标题、链接、DOI 或 arXiv 编号，直接查这一篇")
             TextField(findMode == "title" ? "论文标题，或链接、DOI、arXiv 编号" : "关键词或一句话要求，例如：建筑立面 纹理重建；近三年用访谈研究平台劳动的论文", text: $requirement, axis: .vertical)
                 .lineLimit(1...4).textFieldStyle(.roundedBorder)
-            Button("找论文") { find(nil) }.keyboardShortcut(.defaultAction)
+            Button("开始检索") { find(nil) }.keyboardShortcut(.defaultAction)
                 .disabled(requirement.trimmingCharacters(in: .whitespacesAndNewlines).count < 2)
             if running { Button("停止") { stopFind() } }
             Button { showProcess.toggle() } label: { Image(systemName: "list.bullet.indent") }.help("显示或隐藏检索过程").disabled(plan == nil)

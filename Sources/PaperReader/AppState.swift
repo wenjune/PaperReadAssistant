@@ -123,7 +123,7 @@ final class AppState: ObservableObject {
     private var toastTimer: Timer?
     private var memoryTimer: Timer?
 
-    static let tabs = [("read", "论文阅读"), ("links", "关联"), ("notes", "笔记")]
+    static let tabs = [("read", "论文阅读"), ("links", "知识关联"), ("notes", "阅读笔记")]
 
     init(store: Store = .shared, secrets: SecretStore = FileSecrets()) {
         // 更新后第一次启动：先备份设置、论文列表和 API Key，再做任何配置升级
@@ -242,6 +242,13 @@ final class AppState: ObservableObject {
             if !collectionFilter.isEmpty, !collectionFilter.hasPrefix("_"), (r.meta.collections ?? []).allSatisfy({ !filterTree.contains($0) }) { return false }
             return q.isEmpty || r.meta.title.lowercased().contains(q) || r.meta.tags.joined(separator: " ").lowercased().contains(q)
         }
+        sortRows(&out)
+        // 在读：始终按最近打开的先后排
+        if collectionFilter == "_recent" { out.sort { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) } }
+        return out
+    }
+
+    func sortRows(_ out: inout [PaperRow]) {
         switch sortKey {
         case "newest": out.sort { $0.meta.added > $1.meta.added }
         case "published": out.sort { ($0.meta.venueInfo?.year ?? $0.meta.extra["year"] ?? "") > ($1.meta.venueInfo?.year ?? $1.meta.extra["year"] ?? "") }
@@ -251,9 +258,76 @@ final class AppState: ObservableObject {
         case "recent": out.sort { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) }
         default: break
         }
-        // 在读：始终按最近打开的先后排
-        if collectionFilter == "_recent" { out.sort { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) } }
+    }
+
+    // MARK: 文件夹和论文合在一棵树里
+
+    struct OutlineItem: Identifiable {
+        var id: String
+        var folder: PaperCollection?
+        var row: PaperRow?
+        var depth: Int
+        /// 从上到下的上级文件夹 id
+        var ancestors: [String]
+    }
+
+    /// 展开的文件夹（记住）。默认都收起，论文多的时候列表不会太长
+    @Published var expandedFolders: Set<String> = Set((UserDefaults.standard.string(forKey: "expandedFolders") ?? "").split(separator: ",").map(String.init)) {
+        didSet { UserDefaults.standard.set(expandedFolders.sorted().joined(separator: ","), forKey: "expandedFolders") }
+    }
+
+    func toggleFolder(_ id: String) {
+        if expandedFolders.contains(id) { expandedFolders.remove(id) } else { expandedFolders.insert(id) }
+    }
+
+    /// 没有搜索和筛选、看的是全部论文或某个文件夹时，列表显示成一棵树：文件夹下面是子文件夹和里面的论文
+    var outlineMode: Bool {
+        !collectionFilter.hasPrefix("_") && search.trimmingCharacters(in: .whitespaces).isEmpty && statusFilter.isEmpty && tagFilter.isEmpty && importanceFilter == 0
+    }
+
+    var outlineItems: [OutlineItem] {
+        var kids: [String: [PaperCollection]] = [:]
+        for it in store.collectionOutline() { kids[it.col.parent ?? "", default: []].append(it.col) }
+        var byFolder: [String: [PaperRow]] = [:]
+        for r in rows {
+            let cs = r.meta.collections ?? []
+            if cs.isEmpty { byFolder["", default: []].append(r) } else { for c in cs { byFolder[c, default: []].append(r) } }
+        }
+        var out: [OutlineItem] = []
+        func build(_ parent: String, _ depth: Int, _ anc: [String]) {
+            for f in kids[parent] ?? [] {
+                out.append(OutlineItem(id: "f:" + f.id, folder: f, depth: depth, ancestors: anc))
+                if expandedFolders.contains(f.id) { build(f.id, depth + 1, anc + [f.id]) }
+            }
+            var papers = byFolder[parent] ?? []
+            sortRows(&papers)
+            for r in papers { out.append(OutlineItem(id: "p:\(r.id):\(parent)", row: r, depth: depth, ancestors: anc)) }
+        }
+        let root = collectionFilter
+        build(root, 0, root.isEmpty ? [] : [root])
         return out
+    }
+
+    /// 当前论文所在的文件夹（含上级），左侧树里给这些文件夹做标记
+    var currentFolderTree: Set<String> {
+        guard let pid = currentID, let cs = store.meta(pid)?.collections else { return [] }
+        let all = Dictionary(uniqueKeysWithValues: collections.map { ($0.id, $0) })
+        var out = Set<String>()
+        for c in cs { var p: String? = c; while let id = p, out.insert(id).inserted { p = all[id]?.parent } }
+        return out
+    }
+
+    /// 定位当前论文：展开它所在的文件夹，滚到它那一行
+    @Published var locateToken = 0
+    func locateCurrent() {
+        guard let pid = currentID else { return }
+        let tree = currentFolderTree
+        if !outlineMode || (!collectionFilter.isEmpty && !tree.contains(collectionFilter)) {
+            search = ""; statusFilter = ""; tagFilter = ""; importanceFilter = 0; collectionFilter = ""
+        }
+        expandedFolders.formUnion(tree)
+        selection = [pid]
+        locateToken += 1
     }
 
     /// 最近打开过的几篇（数量在设置 → 阅读里改，默认 10）

@@ -10,7 +10,7 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $tab) {
             ModelSettings().tabItem { Label("模型", systemImage: "cpu") }.tag("model")
-            ReadingSettings().tabItem { Label("带读", systemImage: "book") }.tag("reading")
+            ReadingSettings().tabItem { Label("阅读", systemImage: "book") }.tag("reading")
             PersonalSettings().tabItem { Label("个性化", systemImage: "person.crop.circle") }.tag("personal")
             PromptSettings().tabItem { Label("提示词", systemImage: "text.quote") }.tag("prompts")
             StorageSettings().tabItem { Label("存储", systemImage: "externaldrive") }.tag("storage")
@@ -217,7 +217,7 @@ struct ReadingSettings: View {
                 Toggle("导入纯图片的 PDF（扫描件）时自动加文字层", isOn: $state.config.autoTextLayer)
                 Stepper("左侧「在读」显示最近打开过的 \(state.config.recentCount) 篇", value: $state.config.recentCount, in: 1...50)
             }
-            Section("起步问题（每行一个）") {
+            Section("开场问题（每行一项）") {
                 TextEditor(text: $asks).frame(height: 90).font(.system(size: 12))
                     .onChange(of: asks) { _, t in state.config.quickAsks = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
                 Text("新对话还没有内容时显示，点一下放进输入框。").font(.caption).foregroundStyle(.secondary)
@@ -247,18 +247,22 @@ struct PromptSettings: View {
 
     var pl: PromptLibrary { state.engine.prompts }
     var items: [PromptItem] { _ = version; return pl.editableItems() }
-    static let names = ["_persona.md": "阅读身份", "_system.md": "总原则", "_ask.md": "论文阅读的对话", "_ask_notes.md": "笔记的对话", "_ask_links.md": "关联的对话",
-                        "_digest.md": "论文档案", "_figure.md": "图表讲解", "_followup.md": "追问建议和论文日志", "_compact.md": "压缩长对话", "_guide.md": "更新阅读记忆", "_annot.md": "单条批注总结",
-                        "_find_plan.md": "找论文：拟检索式", "_find_more.md": "找论文：补搜", "_find_report.md": "找论文：检索报告", "_screen.md": "筛选打分", "_venue.md": "识别来源和等级",
-                        "_links.md": "整理关联", "_organize.md": "AI 分类", "_fulltext.md": "联网找全文", "_attach.md": "识别拖入的 PDF", "_profile.md": "总结研究画像",
-                        "_translate.md": "翻译选中的文字", "_translate_page.md": "翻译全文", "_translate_terms.md": "翻译术语表"]
+    /// 系统提示词的排列顺序：先是阅读相关的，再是检索、整理、翻译
+    static let order = ["_system.md", "_persona.md", "_ask.md", "_ask_notes.md", "_ask_links.md", "_digest.md", "_figure.md", "_followup.md", "_compact.md", "_guide.md", "_annot.md",
+                        "_find_plan.md", "_find_more.md", "_find_report.md", "_screen.md", "_venue.md", "_links.md", "_organize.md", "_fulltext.md", "_attach.md", "_profile.md",
+                        "_translate.md", "_translate_page.md", "_translate_terms.md"]
+    static let names = ["_system.md": "总原则", "_persona.md": "阅读身份", "_ask.md": "论文阅读对话", "_ask_notes.md": "阅读笔记对话", "_ask_links.md": "知识关联对话",
+                        "_digest.md": "论文概要与档案", "_figure.md": "图表讲解", "_followup.md": "追问建议与论文日志", "_compact.md": "对话压缩", "_guide.md": "阅读偏好更新", "_annot.md": "批注总结",
+                        "_find_plan.md": "论文检索：检索式拟定", "_find_more.md": "论文检索：补充检索", "_find_report.md": "论文检索：检索报告", "_screen.md": "相关度评分", "_venue.md": "来源与等级识别",
+                        "_links.md": "知识关联提取", "_organize.md": "文献分类", "_fulltext.md": "全文获取", "_attach.md": "PDF 识别", "_profile.md": "研究画像总结",
+                        "_translate.md": "选段翻译", "_translate_page.md": "全文翻译", "_translate_terms.md": "术语表翻译"]
 
     var body: some View {
         SplitBox(vertical: false, key: "prompts", fraction: 0.28, minFirst: 180, minSecond: 480) {
             List(selection: Binding(get: { sel }, set: { if let v = $0, v != sel, confirmLeave() { sel = v } })) {
                 Section("阅读记忆") {
                     HStack(spacing: 4) {
-                        Text("你读论文的偏好").lineLimit(1)
+                        Text("阅读偏好").lineLimit(1)
                         Spacer()
                         if memoryDirty { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
                         else if state.config.readingMemory.isEmpty { Text("空").font(.caption2).foregroundStyle(.secondary) }
@@ -266,14 +270,14 @@ struct PromptSettings: View {
                 }
                 Section("阅读边界") {
                     HStack(spacing: 4) {
-                        Text("要这样写 / 不要这样写").lineLimit(1)
+                        Text("写作规范").lineLimit(1)
                         Spacer()
                         if rulesDirty { Circle().fill(Color.accentColor).frame(width: 6, height: 6).help("有没保存的修改") }
                         if pl.rulesEdited { Text("已修改").font(.caption2).foregroundStyle(.orange) }
                     }.tag("rules")
                 }
-                Section("系统流程（只读）") {
-                    ForEach(pl.systemFiles(), id: \.self) { f in Text(Self.names[f] ?? f).lineLimit(1).foregroundStyle(.secondary).tag("sys:" + f) }
+                Section("系统提示词（只读）") {
+                    ForEach(pl.systemFiles().sorted { (Self.order.firstIndex(of: $0) ?? 99, $0) < (Self.order.firstIndex(of: $1) ?? 99, $1) }, id: \.self) { f in Text(Self.names[f] ?? f).lineLimit(1).foregroundStyle(.secondary).tag("sys:" + f) }
                 }
             }
         } second: {
@@ -372,7 +376,7 @@ struct PromptSettings: View {
                 .overlay(alignment: .topLeading) {
                     if (memoryDraft ?? state.config.readingMemory).isEmpty { Text("还没有内容。用一段时间后 AI 会自动总结，也可以点下面的「立即更新」，或者自己写。").font(.callout).foregroundStyle(.tertiary).padding(8).allowsHitTesting(false) }
                 }
-            Toggle("每天自动更新一次", isOn: $state.config.guideAuto)
+            Toggle("每日自动更新", isOn: $state.config.guideAuto)
             Divider()
             HStack {
                 Button("立即更新") { if confirmLeave() { state.updateMemory(manual: true) } }.disabled(run != nil).help("让 AI 现在根据使用痕迹更新一次")
@@ -747,7 +751,7 @@ struct PersonalSettings: View {
     var body: some View {
         Form {
             ProfilesSection()
-            Section("偏好") {
+            Section("研究方向") {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("我的研究方向")
                     Text("一两句话写大方向即可，可以写多个，对所有论文都生效；具体的课题写在上面的研究画像里。研究方向和画像只用来调整讲解深浅、必要时联系你的研究，不会限制回答的范围。").font(.caption).foregroundStyle(.secondary)
@@ -787,8 +791,8 @@ struct GeneralSettings: View {
 
     var body: some View {
         Form {
-            Section("找论文的来源") {
-                Text("勾选找论文时去哪里找。关掉的来源不会去查，也不会让模型为它拟检索式，省时间和额度。").font(.caption).foregroundStyle(.secondary)
+            Section("论文检索来源") {
+                Text("勾选检索论文时使用的来源。关掉的来源不会去查，也不会让模型为它拟检索式，省时间和额度。").font(.caption).foregroundStyle(.secondary)
                 Text("通用").font(.caption.weight(.semibold))
                 SourceToggles(items: Finder.sources.filter { ["openalex", "arxiv", "web"].contains($0.id) })
                 Text("英文站点").font(.caption.weight(.semibold))

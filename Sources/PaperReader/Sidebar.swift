@@ -20,13 +20,12 @@ struct SidebarView: View {
             // 常用的工具放在最上面
             VStack(spacing: 2) {
                 Button { state.discoverSource = "find"; state.sheet = .discover } label: {
-                    Label("找论文", systemImage: "sparkle.magnifyingglass").font(.callout.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
+                    Label("检索论文", systemImage: "sparkle.magnifyingglass").font(.callout.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 8).padding(.vertical, 6).foregroundStyle(.white)
                         .background(Color.accentColor.gradient, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("用一段话描述要找的论文，AI 拟检索式、联网搜索、补搜并筛选").padding(.bottom, 2)
-                tool("arXiv 每日新论文", "newspaper", "按分类看 arXiv 最新提交，AI 按你的方向打分") { state.discoverSource = "daily"; state.sheet = .discover }
+                }.buttonStyle(.plain).help("用一段话描述要找的论文，AI 拟检索式、联网搜索、补搜并筛选；窗口顶上还可以切到 arXiv 每日新论文和顶会论文").padding(.bottom, 2)
                 tool("关系图谱", "point.3.connected.trianglepath.dotted", "论文、理论和方法之间的关系图，以及根据引用推荐接着读什么") { openWindow(id: "graph") }
-                tool("搜索资料库", "magnifyingglass", "在所有论文的分析、笔记和问答里搜索（⇧⌘F）") { state.sheet = .search }
+                tool("资料库检索", "magnifyingglass", "在所有论文的标题、总结、笔记、批注和对话里检索（⇧⌘F）") { state.sheet = .search }
                 tool("导入论文", "plus.circle", "链接、PDF、CSV、知网导出（⌘I）") { state.sheet = .importer }
             }.padding(.horizontal, 8).padding(.top, 8)
             Divider().padding(.top, 6)
@@ -34,6 +33,8 @@ struct SidebarView: View {
             Divider()
             HStack(spacing: 6) {
                 TextField("筛选列表：标题或标签", text: $state.search).textFieldStyle(.roundedBorder)
+                Button { state.locateCurrent() } label: { Image(systemName: "scope") }.buttonStyle(.borderless)
+                    .disabled(state.currentID == nil).help("定位正在看的论文：展开它所在的文件夹，滚到它那一行")
                 Menu {
                     Picker("状态", selection: $state.statusFilter) {
                         Text("全部状态").tag("")
@@ -66,19 +67,58 @@ struct SidebarView: View {
                 }.menuStyle(.borderlessButton).fixedSize().help("筛选和排序")
             }.padding(.horizontal, 10).padding(.vertical, 8)
 
+            ScrollViewReader { proxy in
             List(selection: $state.selection) {
-                ForEach(state.visibleRows) { r in
-                    RowView(row: r).tag(r.id).contextMenu { menu(for: r) }
-                        .simultaneousGesture(TapGesture(count: 2).onEnded { state.selection = [r.id]; state.open(r.id) })
-                        .onDrop(of: [.fileURL], isTargeted: nil) { providers in state.dropPDFs(providers, on: r.id); return true }
-                        .onDrag {
-                            // 拖到左边的文件夹里：选中了几篇就一起拖
-                            let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
-                            return NSItemProvider(object: ids.joined(separator: "\n") as NSString)
+                if state.outlineMode {
+                    if !state.collectionFilter.isEmpty {
+                        // 只看某个文件夹时：顶上是它的路径，点 × 回到全部
+                        HStack(spacing: 6) {
+                            Image(systemName: "folder").foregroundStyle(Color.accentColor)
+                            Text(state.store.collectionPath(state.collectionFilter)).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.head)
+                            Spacer()
+                            Button { state.collectionFilter = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.borderless).foregroundStyle(.secondary).help("回到全部论文")
+                        }.padding(.vertical, 2)
+                    }
+                    ForEach(outline) { it in
+                        Group {
+                            if let f = it.folder {
+                                FolderRow(id: f.id, name: f.name, depth: it.depth, inTree: true, canExpand: state.count(in: f.id) > 0 || state.collections.contains { $0.parent == f.id })
+                            } else if let r = it.row {
+                                paperRow(r).padding(.leading, CGFloat(it.depth) * 16 + (it.depth > 0 || !it.ancestors.isEmpty ? 24 : 0))
+                            }
                         }
+                        .id(it.id)
+                        .background(GeometryReader { g in Color.clear.preference(key: FolderTops.self, value: [it.id: g.frame(in: .global).minY]) })
+                    }
+                } else {
+                    ForEach(state.visibleRows) { r in paperRow(r) }
+                }
+            }
+            .onPreferenceChange(FolderTops.self) { tops = $0 }
+            .background(GeometryReader { g in Color.clear.onAppear { listTop = g.frame(in: .global).minY }.onChange(of: g.frame(in: .global).minY) { _, y in listTop = y } })
+            // 滚动时，正在看的这一段的上级文件夹固定在顶上，一眼知道这里属于哪个分类
+            .overlay(alignment: .top) {
+                let chain = stickyChain()
+                if !chain.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(chain, id: \.col.id) { item in FolderRow(id: item.col.id, name: item.col.name, depth: item.depth, inTree: true, canExpand: true).padding(.horizontal, 10) }
+                    }
+                    .padding(.vertical, 2)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+                    .shadow(color: .black.opacity(0.12), radius: 3, y: 2)
+                }
+            }
+            .onChange(of: state.locateToken) { _, _ in
+                guard let pid = state.currentID else { return }
+                DispatchQueue.main.async {
+                    if let it = (state.outlineMode ? outline.map(\.id) : state.visibleRows.map(\.id)).first(where: { $0 == pid || $0.hasPrefix("p:\(pid):") }) {
+                        withAnimation { proxy.scrollTo(it, anchor: .center) }
+                    }
                 }
             }
             .listStyle(.sidebar)
+            }
             .onChange(of: state.selection) { _, sel in if sel.count == 1, let id = sel.first, id != state.currentID { state.open(id) } }
             .overlay {
                 if state.rows.isEmpty {
@@ -106,6 +146,41 @@ struct SidebarView: View {
         }
         // 系统按内容的最小宽度来算窗口的最小高度：给侧边栏一个正常的最小宽度，文字才不会按"几十像素宽"去折行、把窗口的最小高度撑得比屏幕还高
         .frame(minWidth: 230)
+    }
+
+    @ViewBuilder func paperRow(_ r: PaperRow) -> some View {
+        RowView(row: r).tag(r.id).contextMenu { menu(for: r) }
+            .simultaneousGesture(TapGesture(count: 2).onEnded { state.selection = [r.id]; state.open(r.id) })
+            .onDrop(of: [.fileURL], isTargeted: nil) { providers in state.dropPDFs(providers, on: r.id); return true }
+            .onDrag {
+                // 拖到文件夹里：选中了几篇就一起拖
+                let ids = state.selection.contains(r.id) ? Array(state.selection) : [r.id]
+                return NSItemProvider(object: ids.joined(separator: "\n") as NSString)
+            }
+    }
+
+    var outline: [AppState.OutlineItem] { state.outlineItems }
+
+    /// 树里每一行在屏幕上的位置、列表顶部的位置（吸顶用）
+    @State private var tops: [String: CGFloat] = [:]
+    @State private var listTop: CGFloat = 0
+
+    /// 需要固定在顶上的上级文件夹：取被它们挡住之后第一个露出来的行，列出它已经滚出视野的上级（最多 3 层）
+    func stickyChain() -> [(col: PaperCollection, depth: Int)] {
+        guard state.outlineMode else { return [] }
+        let items = outline
+        guard let first = items.first, (tops[first.id] ?? listTop - 100) < listTop - 4 else { return [] }
+        let cols = Dictionary(uniqueKeysWithValues: state.collections.map { ($0.id, $0) })
+        let depthOf = Dictionary(items.compactMap { it in it.folder.map { ($0.id, it.depth) } }, uniquingKeysWith: { a, _ in a })
+        let rowH: CGFloat = 26
+        var chain: [String] = []
+        for _ in 0..<2 {
+            let line = listTop + CGFloat(chain.count) * rowH
+            guard let top = items.first(where: { tops[$0.id].map { $0 + rowH / 2 > line } ?? false }) else { break }
+            let root = state.collectionFilter
+            chain = Array(top.ancestors.filter { $0 != root && (tops["f:" + $0].map { $0 < line + 1 } ?? true) }.suffix(3))
+        }
+        return chain.compactMap { id in cols[id].map { ($0, depthOf[id] ?? 0) } }
     }
 
     var footer: String {
@@ -293,7 +368,6 @@ struct SidebarToolStyle: ButtonStyle {
 /// 左侧的文件夹（像 Zotero 的分类）：点击筛选，把论文拖进来归类，右键改名或删除
 struct CollectionsList: View {
     @EnvironmentObject var state: AppState
-    @State private var target: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -307,15 +381,9 @@ struct CollectionsList: View {
                 Button { if let n = askName("新建文件夹", "") { state.newCollection(n) } } label: { Image(systemName: "folder.badge.plus") }
                     .buttonStyle(.borderless).help("新建文件夹")
             }.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
-            row("", "全部论文", "books.vertical")
-            row("_recent", "在读", "book")
-            row("_none", "未分类", "tray")
-            ScrollView {
-                // 按层级显示：子文件夹缩进排在上级下面；折叠起来的上级不显示子文件夹
-                VStack(spacing: 1) {
-                    ForEach(visibleFolders, id: \.col.id) { item in row(item.col.id, item.col.name, "folder", depth: item.depth, hasKids: state.collections.contains { $0.parent == item.col.id }) }
-                }
-            }.frame(height: min(220, CGFloat(visibleFolders.count) * 27))
+            FolderRow(id: "", name: "全部论文", icon: "books.vertical")
+            FolderRow(id: "_recent", name: "在读", icon: "book")
+            FolderRow(id: "_none", name: "未分类", icon: "tray")
             ForEach(state.renames) { r in
                 HStack(spacing: 4) {
                     Image(systemName: "sparkles").font(.system(size: 9)).foregroundStyle(.purple)
@@ -327,38 +395,32 @@ struct CollectionsList: View {
             }
         }.padding(.bottom, 4)
     }
+}
 
-    /// 折叠的文件夹（记住）
-    @AppStorage("collapsedFolders") private var collapsedRaw = ""
-    var collapsed: Set<String> { Set(collapsedRaw.split(separator: ",").map(String.init)) }
+/// 左侧的一行：全部论文、在读、未分类和文件夹。最上层的文件夹和这三项图标对齐；文件夹用不同的图标表示收起、展开和空文件夹，不用小箭头
+struct FolderRow: View {
+    @EnvironmentObject var state: AppState
+    var id: String
+    var name: String
+    var icon: String = "folder"
+    var depth: Int = 0
+    /// 是树里的文件夹（点一下展开或收起）；否则点一下切换列表范围
+    var inTree = false
+    var canExpand = false
+    @State private var target: String?
 
-    var visibleFolders: [(col: PaperCollection, depth: Int)] {
-        _ = state.collections
-        var hidden: Int?
-        return state.store.collectionOutline().filter { item in
-            if let h = hidden { if item.depth > h { return false } else { hidden = nil } }
-            if collapsed.contains(item.col.id) { hidden = item.depth }
-            return true
-        }
-    }
+    var expanded: Bool { state.expandedFolders.contains(id) }
+    var symbol: String { !inTree ? icon : !canExpand ? "folder" : expanded ? "folder.fill.badge.minus" : "folder.fill.badge.plus" }
 
-    func toggle(_ id: String) {
-        var c = collapsed
-        if c.contains(id) { c.remove(id) } else { c.insert(id) }
-        collapsedRaw = c.joined(separator: ",")
-    }
-
-    func row(_ id: String, _ name: String, _ icon: String, depth: Int = 0, hasKids: Bool = false) -> some View {
-        let on = state.collectionFilter == id
-        return Button { state.collectionFilter = id } label: {
+    var body: some View {
+        let on = !inTree && state.collectionFilter == id
+        let holdsCurrent = inTree && state.currentFolderTree.contains(id)
+        return Button { if inTree { if canExpand { state.toggleFolder(id) } } else { state.collectionFilter = id } } label: {
             HStack(spacing: 6) {
-                if depth > 0 { Spacer().frame(width: CGFloat(depth) * 14) }
-                if hasKids {
-                    Image(systemName: collapsed.contains(id) ? "chevron.right" : "chevron.down").font(.system(size: 8, weight: .bold)).frame(width: 10)
-                        .foregroundStyle(on ? Color.white.opacity(0.8) : Color.secondary).contentShape(Rectangle()).onTapGesture { toggle(id) }
-                } else if id.hasPrefix("c_") || depth > 0 { Spacer().frame(width: 10) }
-                Image(systemName: icon).frame(width: 16).foregroundStyle(on ? Color.white : Color.accentColor)
-                Text(name).lineLimit(1)
+                if depth > 0 { Spacer().frame(width: CGFloat(depth) * 16) }
+                Image(systemName: symbol).symbolRenderingMode(.hierarchical).frame(width: 18).foregroundStyle(on ? Color.white : Color.accentColor)
+                Text(name).lineLimit(1).fontWeight(holdsCurrent ? .semibold : .regular)
+                if holdsCurrent { Circle().fill(Color.accentColor).frame(width: 5, height: 5).help("正在看的论文在这里") }
                 Spacer()
                 Text("\(state.count(in: id))").font(.caption2).foregroundStyle(on ? Color.white.opacity(0.8) : Color.secondary)
             }
@@ -367,7 +429,8 @@ struct CollectionsList: View {
             .background(on ? AnyShapeStyle(Color.accentColor) : target == id ? AnyShapeStyle(Color.accentColor.opacity(0.18)) : AnyShapeStyle(Color.clear), in: RoundedRectangle(cornerRadius: 6))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain).padding(.horizontal, 6)
+        .buttonStyle(.plain).padding(.horizontal, inTree ? 0 : 12)
+        .help(inTree ? (canExpand ? (expanded ? "点一下收起" : "点一下展开") : "空文件夹") + "；右键可以只看这个文件夹" : name)
         .dropDestination(for: String.self) { items, _ in
             let ids = items.flatMap { $0.split(separator: "\n").map(String.init) }
             // 拖过来的是文件夹：放到这个文件夹下面（拖到"全部论文"是挪到最上层）
@@ -384,6 +447,8 @@ struct CollectionsList: View {
         .modifier(FolderDrag(id: id))
         .contextMenu {
             if !id.isEmpty, !id.hasPrefix("_") {
+                Button("只看这个文件夹") { state.collectionFilter = id }
+                Divider()
                 Button("新建子文件夹…") { if let n = askName("在「\(name)」下新建文件夹", "") { state.newCollection(n, under: id) } }
                 Button("重命名…") { if let n = askName("重命名文件夹", name) { state.renameCollection(id, n) } }
                 Menu("移到…") {
@@ -450,6 +515,11 @@ struct TranslationMenu: View {
         for id in list { if notes { state.engine.clearTranslationNotes(id) } else { state.engine.removeTranslatedPDF(id) }; state.refreshRow(id) }
         if state.currentID.map(list.contains) == true { state.reloadDetail() }
     }
+}
+
+struct FolderTops: PreferenceKey {
+    static var defaultValue: [String: CGFloat] = [:]
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) { value.merge(nextValue()) { $1 } }
 }
 
 /// 文件夹可以拖到另一个文件夹上，变成它的子文件夹

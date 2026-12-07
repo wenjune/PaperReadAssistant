@@ -329,10 +329,10 @@ struct LinksTab: View {
                 HStack {
                     Picker("", selection: $mode) { Text("列表").tag(0); Text("关系图").tag(1) }.pickerStyle(.segmented).labelsHidden().fixedSize()
                     Spacer()
-                    if running { ProgressView().controlSize(.small); Text("正在整理…").font(.caption).foregroundStyle(.secondary) }
-                    Button(links == nil ? "AI 整理关联" : "重新整理") { if state.needModel() { state.engine.extractLinks(pid) } }.disabled(running)
+                    if running { ProgressView().controlSize(.small); Text("正在生成…").font(.caption).foregroundStyle(.secondary) }
+                    Button(links == nil ? "生成知识关联" : "重新生成") { if state.needModel() { state.engine.extractLinks(pid) } }.disabled(running)
                         .help("让 AI 从正文和参考文献里整理出：这篇论文用到的理论和方法、最重要的相关论文")
-                    Button { openWindow(id: "graph") } label: { Label("整个资料库的关系图", systemImage: "point.3.connected.trianglepath.dotted") }
+                    Button { openWindow(id: "graph") } label: { Label("资料库关系图谱", systemImage: "point.3.connected.trianglepath.dotted") }
                 }
                 if let links {
                     if mode == 0 { list(pid, links) } else { graph(pid) }
@@ -354,11 +354,11 @@ struct LinksTab: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if !links.concepts.isEmpty {
-                    Text("理论、方法和概念").font(.headline)
+                    Text("理论、方法与概念").font(.headline)
                     ForEach(links.concepts, id: \.self) { c in ConceptRow(pid: pid, c: c, all: all, expanded: $expanded) }
                 }
                 if !links.related.isEmpty {
-                    Text("最重要的相关论文").font(.headline).padding(.top, 4)
+                    Text("主要相关文献").font(.headline).padding(.top, 4)
                     ForEach(links.related, id: \.self) { r in RelatedDetailRow(pid: pid, r: r, all: all, expanded: $expanded) }
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -441,7 +441,7 @@ struct GraphPage: View {
                     Divider()
                 }
                 let next = Relations.readNext(papers: all.papers, links: all.links)
-                Text("推荐接着读").font(.headline)
+                Text("延伸阅读推荐").font(.headline)
                 Text("被资料库里的论文引用、但你还没有收录的，被引用得越多越靠前。").font(.caption).foregroundStyle(.secondary)
                 if next.isEmpty { Text("还没有推荐。整理过关联的论文越多，推荐越准。").font(.caption).foregroundStyle(.tertiary) }
                 ForEach(next.prefix(30)) { r in RelatedRow(item: r.item, citedBy: r.citedBy.count) }

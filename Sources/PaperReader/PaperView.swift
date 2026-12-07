@@ -90,7 +90,7 @@ struct NoTextView: View {
             VStack(spacing: 12) {
                 Spacer()
                 Image(systemName: "arrow.down.doc").font(.system(size: 34)).foregroundStyle(.secondary)
-                Text("还没有全文").font(.headline)
+                Text("暂无全文").font(.headline)
                 if Finder.entryOnly(d.meta.url) {
                     // 只有题录的中文文献：全文要自己登录下载
                     Text("这是一条只有题录的文献。知网、万方、维普这类站点需要登录才能下载全文：\n在来源页面下载 PDF（不要选 CAJ），再拖到这个窗口里。").multilineTextAlignment(.center).foregroundStyle(.secondary)
@@ -213,7 +213,7 @@ struct ChatPanel: View {
             switch thread.kind {
             case "notes":
                 Image(systemName: "note.text").font(.title2).foregroundStyle(.tertiary)
-                Text("让 AI 整理笔记：点「一键整理」，或者写下要求，例如「按研究问题重新分组」「把疑问单独列出来」「把批注整理进笔记」。\n整理结果会先给你看，由你决定替换、加入还是放弃。")
+                Text("让 AI 整理笔记：点「整理笔记」，或者写下要求，例如「按研究问题重新分组」「把疑问单独列出来」「把批注整理进笔记」。\n整理结果会先给你看，由你决定替换、加入还是放弃。")
                     .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 460)
             case "links":
                 Image(systemName: "point.3.connected.trianglepath.dotted").font(.title2).foregroundStyle(.tertiary)
@@ -243,7 +243,7 @@ struct ChatPanel: View {
                 Spacer(minLength: 0)
             }.padding(.horizontal, 16).padding(.top, 6)
         } else if thinking, state.config.followUps, !thread.messages.isEmpty {
-            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("正在想几个可以接着问的问题…").font(.caption2).foregroundStyle(.tertiary); Spacer() }
+            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("正在生成追问建议…").font(.caption2).foregroundStyle(.tertiary); Spacer() }
                 .padding(.horizontal, 16).padding(.top, 6)
         }
     }
@@ -339,7 +339,7 @@ struct NotesTab: View {
 
     func tools(_ pid: String, _ t: ChatThread) -> some View {
         HStack(spacing: 8) {
-            Button { state.send("把这份笔记整理一下：按主题重新组织，合并重复的内容，保留我写的每个想法、疑问、摘录和页码。", thread: t.id, display: "一键整理笔记") } label: { Label("一键整理", systemImage: "wand.and.stars") }
+            Button { state.send("把这份笔记整理一下：按主题重新组织，合并重复的内容，保留我写的每个想法、疑问、摘录和页码。", thread: t.id, display: "一键整理笔记") } label: { Label("整理笔记", systemImage: "wand.and.stars") }
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).count < 20 || state.engine.activeRun(pid, "ask:\(t.id)") != nil)
                 .help("让 AI 按主题整理这份笔记；结果先给你看，由你决定替换、加入还是放弃")
             if !(state.detail?.notesList.isEmpty ?? true) {
@@ -355,7 +355,7 @@ struct NotesTab: View {
         let hasBackup = FileManager.default.fileExists(atPath: state.store.paperDir(pid).appendingPathComponent("notes.bak.md").path)
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Text("笔记").font(.headline)
+                Text("阅读笔记").font(.headline)
                 Text("自动保存为论文文件夹里的 notes.md").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
                 if hasBackup { Button("撤销上次替换") { state.engine.undoNotesReplace(pid) }.controlSize(.small).help("回到 AI 整理替换之前的笔记") }
@@ -412,6 +412,12 @@ struct HeaderView: View {
                     if !d.meta.score.isEmpty { Chip(text: "评分 \(d.meta.score)") }
                     if !d.meta.venue.isEmpty { Chip(text: d.meta.venue) }
                     ForEach(d.meta.tags, id: \.self) { Chip(text: $0) }
+                    ForEach(d.meta.collections ?? [], id: \.self) { cid in
+                        Button { state.locateCurrent() } label: {
+                            Label(state.store.collectionPath(cid), systemImage: "folder").font(.caption).lineLimit(1).truncationMode(.head)
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(Color.accentColor.opacity(0.1), in: Capsule())
+                        }.buttonStyle(.plain).foregroundStyle(Color.accentColor).help("所在文件夹，点一下在左侧定位这篇论文")
+                    }
                     Button { state.openTags([pid]) } label: { Image(systemName: "tag").font(.caption) }.buttonStyle(.borderless).help("打标签（⌘T）")
                     if d.usage.input + d.usage.output > 0 { Chip(text: "\(kilo(d.usage.input)) / \(kilo(d.usage.output)) tok").help("已用 token（输入 / 输出）") }
                     if !d.meta.url.isEmpty, let u = URL(string: d.meta.url) { Link("原始链接", destination: u).font(.caption) }
@@ -425,9 +431,9 @@ struct HeaderView: View {
                         .padding(.vertical, 6).padding(.horizontal, 10)
                         .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
                 } else if d.hasText, state.engine.activeRun(pid, "digest") != nil {
-                    HStack(spacing: 6) { ProgressView().controlSize(.small); Text("正在通读全文，写一段话总结…").font(.caption).foregroundStyle(.secondary) }
+                    HStack(spacing: 6) { ProgressView().controlSize(.small); Text("正在通读全文，生成论文概要…").font(.caption).foregroundStyle(.secondary) }
                 } else if d.hasText, state.config.isConfigured {
-                    Button("生成一段话总结") { state.engine.makeDigest(pid); state.syncBusy() }.controlSize(.small).help("通读全文，写一段话总结，并整理章节、图表和关键术语，之后提问时 AI 会先看它")
+                    Button("生成论文概要") { state.engine.makeDigest(pid); state.syncBusy() }.controlSize(.small).help("通读全文，写一段话总结，并整理章节、图表和关键术语，之后提问时 AI 会先看它")
                 } else if !d.meta.note.isEmpty { Text(d.meta.note).font(.callout).foregroundStyle(.secondary).lineLimit(2) }
             }
             .padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 10)

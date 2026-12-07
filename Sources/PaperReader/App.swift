@@ -41,11 +41,11 @@ struct PaperReaderApp: App {
             }
             CommandGroup(replacing: .newItem) {
                 Button("导入论文…") { state.sheet = .importer }.keyboardShortcut("i")
-                Button("全库搜索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
+                Button("资料库检索…") { state.sheet = .search }.keyboardShortcut("f", modifiers: [.command, .shift])
                 Button("打标签…") { state.openTags() }.keyboardShortcut("t")
                 Button("检查所有论文的来源和等级") { state.engine.identifyVenues(nil, force: true) }
                 Button("关闭当前标签页") { if let c = state.currentID { state.closeTab(c) } }.keyboardShortcut("w", modifiers: [.command, .shift])
-                Button("找论文…") { state.discoverSource = "find"; state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
+                Button("检索论文…") { state.discoverSource = "find"; state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
             CommandMenu("阅读") {
                 Button("新对话") { state.setTab("read"); state.newThread() }.keyboardShortcut("n", modifiers: [.command, .shift])
@@ -189,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         // 自检：启动后相当于点一次"AI 整理"
+        if env["PAPER_TEST_ACTION"] == "locate" { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak state] in state?.locateCurrent() } }
         if env["PAPER_TEST_ACTION"] == "organize" { DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak state] in state?.organize() } }
         if env["PAPER_SHOW_SETTINGS"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
@@ -368,11 +369,11 @@ struct WelcomeView: View {
     @EnvironmentObject var state: AppState
     static let steps: [(String, String)] = [
         ("配置模型", "在设置里粘贴一个 API Key 就能用：自动识别服务商、选好模型和支持的思考强度。支持 MiniMax、DeepSeek、OpenAI、Claude、Gemini、Kimi、通义、智谱等，以及任何兼容 OpenAI 或 Anthropic 协议的服务。"),
-        ("找论文、导入论文", "左上角「找论文」：输入标题、链接或一段研究要求，大模型联网检索并筛选。也可以把 PDF 拖进窗口，或导入知网、Zotero 的题录。"),
+        ("检索与导入", "左上角「检索论文」：输入标题、链接或一段研究要求，大模型联网检索并筛选。也可以把 PDF 拖进窗口，或导入知网、Zotero 的题录。"),
         ("以对话读论文", "打开论文，标题下面是一段话总结；想知道什么就在「论文阅读」里问，可以开多个对话，像标签页一样切换。每次回答后 AI 会建议几个可以接着问的问题。"),
         ("对照原文", "每个判断都附原文引句并自动核对：绿色表示核对到了，红色表示可能是模型编的。点击跳到原文并高亮那句话。"),
         ("批注与笔记", "在原文上选中文字就能高亮、写批注、翻译；觉得有用的回答点「加入笔记」。笔记下方的对话框可以一键整理笔记，或者按你的要求整理。"),
-        ("关联和关系图", "AI 整理每篇论文用到的理论、方法和相关论文，画出资料库的关系图，并按引用推荐接着读什么；点一个概念就能在关联的对话里让 AI 解释、接着追问。"),
+        ("知识关联与关系图谱", "AI 整理每篇论文用到的理论、方法和相关论文，画出资料库的关系图，并按引用推荐接着读什么；点一个概念就能在关联的对话里让 AI 解释、接着追问。"),
     ]
 
     var body: some View {
