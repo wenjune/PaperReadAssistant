@@ -47,10 +47,15 @@ final class ReaderTextView: NSTextView {
     }
 
     /// 窗口很宽时把正文收窄到适合阅读的行宽，居中显示
+    /// 宽度变了（问答记录要重排气泡）
+    var onWidthChange: (() -> Void)?
+
     override func setFrameSize(_ newSize: NSSize) {
+        let old = frame.width
         super.setFrameSize(newSize)
         let inset = max(22, (newSize.width - maxLine) / 2)
         if abs(textContainerInset.width - inset) > 0.5 { textContainerInset = NSSize(width: inset, height: 16) }
+        if abs(old - newSize.width) > 4 { DispatchQueue.main.async { [weak self] in self?.onWidthChange?() } }
     }
 
     var selectedText: String {
@@ -148,6 +153,10 @@ struct MarkdownView: NSViewRepresentable {
         tv.onAsk = onAsk
         tv.onExcerpt = onExcerpt
         tv.onExplain = onExplain
+        tv.onWidthChange = { [weak c] in
+            guard let c, c.isChat, let w = c.tv?.textContainer?.size.width, abs(w - 2 * (c.tv?.textContainer?.lineFragmentPadding ?? 5) - c.renderedWidth) > 4 else { return }
+            c.rerender(scrollToTop: false)
+        }
         let fresh = c.identity != identity
         if fresh { c.identity = identity; c.revealed = [] }
         guard fresh || c.source != source || c.hadPages != (pages != nil) else { return }
@@ -163,6 +172,8 @@ struct MarkdownView: NSViewRepresentable {
         var identity = ""
         var hadPages = false
         var revealed = Set<Int>()
+        /// 上次渲染问答时的文字宽度：窗口宽度变了要重排，气泡才贴着右边
+        var renderedWidth: CGFloat = 0
 
         func rerender(scrollToTop: Bool) {
             guard let tv, let parent, let scroll = tv.enclosingScrollView else { return }
@@ -176,7 +187,9 @@ struct MarkdownView: NSViewRepresentable {
                 text = MarkdownRenderer.render(md, pages: parent.pages, .init(streaming: s, revealed: revealed, dig: parent.onDig != nil))
             case let .chat(msgs, live, note, dir):
                 streaming = live != nil
-                text = MarkdownRenderer.renderChat(msgs, live: live, liveNote: note, pages: parent.pages, dir: dir, actions: parent.onAction != nil)
+                let w = (tv.textContainer?.size.width ?? 700) - 2 * (tv.textContainer?.lineFragmentPadding ?? 5)
+                renderedWidth = w
+                text = MarkdownRenderer.renderChat(msgs, live: live, liveNote: note, pages: parent.pages, dir: dir, actions: parent.onAction != nil, width: w)
             }
             tv.textStorage?.setAttributedString(text)
             if scrollToTop, !isChat {

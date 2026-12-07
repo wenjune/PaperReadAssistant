@@ -1,6 +1,24 @@
 import AppKit
 import PaperCore
 
+/// 圆角气泡：自己画背景，只画在左边距之外（系统默认的背景会把边距也涂上）
+final class BubbleBlock: NSTextBlock {
+    var fill: NSColor = .clear
+    var stroke: NSColor = .clear
+    var leftMargin: CGFloat = 0
+
+    override func drawBackground(withFrame frameRect: NSRect, in controlView: NSView, characterRange charRange: NSRange, layoutManager: NSLayoutManager) {
+        var r = frameRect
+        r.origin.x += leftMargin
+        r.size.width -= leftMargin
+        r = r.insetBy(dx: 0.5, dy: 0.5)
+        guard r.width > 4, r.height > 4 else { return }
+        let path = NSBezierPath(roundedRect: r, xRadius: 10, yRadius: 10)
+        fill.setFill(); path.fill()
+        stroke.setStroke(); path.lineWidth = 1; path.stroke()
+    }
+}
+
 /// 把 Markdown 渲染成富文本，交给系统文本引擎显示（不使用 WebView，省内存、启动快）。
 /// 解析用 Foundation 自带的 Markdown 解析器，这里只负责排版：标题、列表、表格、引用、代码块、引文标签、折叠的参考答案。
 enum MarkdownRenderer {
@@ -270,65 +288,119 @@ enum MarkdownRenderer {
         }
     }
 
-    /// 问答记录：每条消息一段，图表提问附上截图
-    static func renderChat(_ msgs: [ChatMsg], live: String?, liveNote: String, pages: PaperPages?, dir: URL, size: CGFloat = 14, actions: Bool = false) -> NSAttributedString {
+    /// 给一段富文本套上背景块（TextKit 1 的 NSTextBlock）：同一个块对象的连续段落画成一个框
+    static func boxed(_ s: NSAttributedString, block: NSTextBlock) -> NSAttributedString {
+        let m = NSMutableAttributedString(attributedString: s)
+        // 去掉末尾多余的换行，避免框底下空一行
+        while m.string.hasSuffix("\n") { m.deleteCharacters(in: NSRange(location: m.length - 1, length: 1)) }
+        m.append(NSAttributedString(string: "\n", attributes: m.length > 0 ? m.attributes(at: m.length - 1, effectiveRange: nil) : [:]))
+        let full = NSRange(location: 0, length: m.length)
+        m.enumerateAttribute(.paragraphStyle, in: full) { v, r, _ in
+            let ps = ((v as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            ps.textBlocks = [block]
+            m.addAttribute(.paragraphStyle, value: ps, range: r)
+        }
+        // 没有段落样式的部分也要套上
+        var loc = 0
+        while loc < m.length {
+            var r = NSRange()
+            if m.attribute(.paragraphStyle, at: loc, effectiveRange: &r) == nil {
+                let ps = NSMutableParagraphStyle(); ps.textBlocks = [block]
+                m.addAttribute(.paragraphStyle, value: ps, range: r)
+            }
+            loc = NSMaxRange(r)
+        }
+        return m
+    }
+
+    /// 问答记录：研究者的消息在右侧、带底色的气泡里；AI 的回答在左侧，上面一行小字标明模型，下面一行是操作。width 是文字区域的宽度
+    static func renderChat(_ msgs: [ChatMsg], live: String?, liveNote: String, pages: PaperPages?, dir: URL, size: CGFloat = 14, actions: Bool = false, width: CGFloat = 700) -> NSAttributedString {
         let out = NSMutableAttributedString()
-        /// 回答下面的一行小字操作：有动作的是链接，没有的是说明
+        let small = font(size - 3)
+        func spacer(_ h: CGFloat) {
+            let ps = NSMutableParagraphStyle()
+            ps.minimumLineHeight = h; ps.maximumLineHeight = h
+            out.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: 2), .paragraphStyle: ps]))
+        }
+        /// 回答下面的一行小字：有动作的是链接，没有的是说明
         func line(_ items: [(String, String?)], _ mid: String) {
             let ps = NSMutableParagraphStyle()
-            ps.paragraphSpacingBefore = 6
-            let row = NSMutableAttributedString(string: "\n", attributes: [.font: font(size - 3)])
+            ps.paragraphSpacingBefore = 8
+            let row = NSMutableAttributedString()
             for (i, it) in items.enumerated() {
-                if i > 0 { row.append(NSAttributedString(string: "　·　", attributes: [.font: font(size - 3), .foregroundColor: NSColor.tertiaryLabelColor])) }
-                var a: [NSAttributedString.Key: Any] = [.font: font(size - 3), .foregroundColor: it.1 == nil ? NSColor.tertiaryLabelColor : NSColor.controlAccentColor]
+                if i > 0 { row.append(NSAttributedString(string: "   ", attributes: [.font: small])) }
+                var a: [NSAttributedString.Key: Any] = [.font: small, .foregroundColor: it.1 == nil ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor]
                 if let act = it.1 { a[.link] = URL(string: "\(actionScheme)://\(act)?m=\(mid)")!; a[.cursor] = NSCursor.pointingHand }
                 row.append(NSAttributedString(string: it.0, attributes: a))
             }
+            row.append(NSAttributedString(string: "\n", attributes: [.font: small]))
             row.addAttribute(.paragraphStyle, value: ps, range: NSRange(location: 0, length: row.length))
             out.append(row)
         }
-        func head(_ s: String, _ color: NSColor) {
+        func head(_ s: String) {
             let ps = NSMutableParagraphStyle()
-            ps.paragraphSpacingBefore = out.length == 0 ? 0 : 18
-            ps.paragraphSpacing = 4
-            out.append(NSAttributedString(string: s + "\n", attributes: [.font: font(size - 2.5, bold: true), .foregroundColor: color, .paragraphStyle: ps]))
+            ps.paragraphSpacing = 6
+            let h = NSMutableAttributedString(string: "✦ ", attributes: [.font: font(size - 2, bold: true), .foregroundColor: NSColor.controlAccentColor, .paragraphStyle: ps])
+            h.append(NSAttributedString(string: s + "\n", attributes: [.font: font(size - 3, bold: true), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: ps]))
+            out.append(h)
         }
-        for m in msgs {
-            if m.role == "user" {
-                head("我", .controlAccentColor)
-                if let img = m.image, let image = NSImage(contentsOf: dir.appendingPathComponent(img)) {
-                    let att = NSTextAttachment()
-                    let w = min(440, image.size.width / 2.5)
-                    att.image = image
-                    att.bounds = CGRect(x: 0, y: 0, width: w, height: w * image.size.height / max(1, image.size.width))
-                    out.append(NSAttributedString(attachment: att))
-                    out.append(NSAttributedString(string: "\n", attributes: [.font: font(size)]))
-                }
-            } else {
-                head("AI" + (m.model.map { " · \($0)" } ?? ""), .secondaryLabelColor)
+        /// 研究者的消息：右对齐的气泡，宽度跟着文字走，最宽占四分之三
+        func userBubble(_ m: ChatMsg) {
+            let body = NSMutableAttributedString()
+            if let img = m.image, let image = NSImage(contentsOf: dir.appendingPathComponent(img)) {
+                let att = NSTextAttachment()
+                let w = min(360, image.size.width / 2.5)
+                att.image = image
+                att.bounds = CGRect(x: 0, y: 0, width: w, height: w * image.size.height / max(1, image.size.width))
+                body.append(NSAttributedString(attachment: att))
+                body.append(NSAttributedString(string: "\n", attributes: [.font: font(size)]))
             }
+            body.append(render(m.content, pages: pages, Options(size: size - 0.5)))
+            let pad: CGFloat = 12, maxW = max(200, width * 0.76) - pad * 2
+            let measured = body.boundingRect(with: CGSize(width: maxW, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).width
+            let content = min(maxW, ceil(measured) + 4)
+            let block = BubbleBlock()
+            block.fill = NSColor.controlAccentColor.withAlphaComponent(0.13)
+            block.stroke = NSColor.controlAccentColor.withAlphaComponent(0.2)
+            block.leftMargin = max(0, width - content - pad * 2 - 2)
+            block.setWidth(pad, type: .absoluteValueType, for: .padding)
+            block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minY)
+            block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxY)
+            block.setContentWidth(content, type: .absoluteValueType)
+            block.setWidth(block.leftMargin, type: .absoluteValueType, for: .margin, edge: .minX)
+            out.append(boxed(body, block: block))
+        }
+        for (i, m) in msgs.enumerated() {
+            if m.role == "user" {
+                if i > 0 { spacer(22) }
+                userBubble(m)
+                spacer(14)
+                continue
+            }
+            head("AI" + (m.model.map { " · \($0)" } ?? ""))
             out.append(render(m.displayContent, pages: pages, Options(size: size)))
-            guard m.role == "assistant" else { continue }
             if let p = m.proposal {
-                // 笔记草稿：框起来显示，下面是替换 / 加入 / 放弃
-                let ps = NSMutableParagraphStyle()
-                ps.paragraphSpacingBefore = 10
-                out.append(NSAttributedString(string: "\n整理后的笔记（草稿）\n", attributes: [.font: font(size - 1.5, bold: true), .foregroundColor: NSColor.systemOrange, .paragraphStyle: ps]))
-                let body = NSMutableAttributedString(attributedString: render(p, pages: pages, Options(size: size - 1)))
-                body.addAttribute(.backgroundColor, value: NSColor.systemOrange.withAlphaComponent(0.06), range: NSRange(location: 0, length: body.length))
-                out.append(body)
+                // 笔记草稿：浅色框起来，下面是替换 / 加入 / 放弃
+                spacer(8)
+                let t = NSMutableAttributedString(string: "整理后的笔记（草稿）\n", attributes: [.font: font(size - 1.5, bold: true), .foregroundColor: NSColor.systemOrange])
+                t.append(render(p, pages: pages, Options(size: size - 1)))
+                let block = BubbleBlock()
+                block.fill = NSColor.systemOrange.withAlphaComponent(0.07)
+                block.stroke = NSColor.systemOrange.withAlphaComponent(0.35)
+                block.setWidth(12, type: .absoluteValueType, for: .padding)
+                out.append(boxed(t, block: block))
                 if actions {
                     if let st = m.proposalState {
-                        line([(["replace": "已替换笔记", "append": "已加入笔记", "discard": "已放弃"][st] ?? st, nil)], m.id)
+                        line([(["replace": "✓ 已替换笔记", "append": "✓ 已加入笔记", "discard": "已放弃"][st] ?? st, nil)], m.id)
                     } else {
                         line([("替换笔记", "replace"), ("加入笔记", "append"), ("放弃", "discard")], m.id)
                     }
                 }
             }
-            if actions { line([("加入笔记", "note"), ("复制", "copy"), ("重新回答", "again")] + (m.contextNote.map { [("依据：" + $0, nil)] } ?? []), m.id) }
+            if actions { line([("＋ 加入笔记", "note"), ("复制", "copy"), ("↻ 重新回答", "again")] + (m.contextNote.map { [("依据：" + $0, nil)] } ?? []), m.id) }
         }
         if let live {
-            head("AI" + (liveNote.isEmpty ? "" : " · \(liveNote)"), .secondaryLabelColor)
+            head("AI" + (liveNote.isEmpty ? "" : " · \(liveNote)"))
             out.append(render(live.isEmpty ? "思考中…" : live, pages: pages, Options(streaming: true, size: size)))
         }
         return out
