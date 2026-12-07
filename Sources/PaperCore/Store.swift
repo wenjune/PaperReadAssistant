@@ -146,42 +146,18 @@ public final class Store: @unchecked Sendable {
 
     public func meta(_ id: String) -> PaperMeta? { library().papers[id] }
 
-    /// 收起退役的带读稿。历史稿可在论文文件夹中查看，保留用户追加的问答与深挖。
+    /// 论文阅读改成对话之后：清掉以前生成的带读稿（速读、精读等）、思维导图和旧的快捷问题。对话、笔记、批注、关联、译文都不动
     @discardableResult
     public func cleanRetiredAnalyses() -> Int {
-        lock.lock(); defer { lock.unlock() }
-        let retired = ["core", "method", "experiments", "motivation", "profile", "overview", "novelty", "weaknesses", "insights", "quiz", "insight", "review", "realreview"]
-        var archived = 0
+        var n = 0
         for pid in library().order {
-            let paper = paperDir(pid)
-            let analyses = paper.appendingPathComponent("analysis")
-            guard fm.fileExists(atPath: analyses.path) else { continue }
-            var candidates = retired
-            if let text = try? String(contentsOf: analyses.appendingPathComponent("deep.md"), encoding: .utf8),
-               ["## 结论靠什么支撑", "## 做法拆解", "## 问题与核心思想"].contains(where: text.contains) {
-                candidates.append("deep")
-            }
-            for module in candidates {
-                let sources = ["md", "json"].map { analyses.appendingPathComponent("\(module).\($0)") }.filter { fm.fileExists(atPath: $0.path) }
-                guard !sources.isEmpty else { continue }
-                let history = paper.appendingPathComponent("history/旧版带读")
-                let preferred = history.appendingPathComponent(module)
-                let folder = fm.fileExists(atPath: preferred.path) ? history.appendingPathComponent("\(module)-\(UUID().uuidString)") : preferred
-                var moved: [(source: URL, destination: URL)] = []
-                do {
-                    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                    for source in sources {
-                        let destination = folder.appendingPathComponent(source.lastPathComponent)
-                        try fm.moveItem(at: source, to: destination)
-                        moved.append((source, destination))
-                    }
-                    if sources.contains(where: { $0.pathExtension == "md" }) { archived += 1 }
-                } catch {
-                    for item in moved.reversed() { try? fm.moveItem(at: item.destination, to: item.source) }
-                }
+            let dir = paperDir(pid)
+            for name in ["analysis", "mindmap.md", "questions.json", "history/旧版带读"] {
+                let u = dir.appendingPathComponent(name)
+                if fm.fileExists(atPath: u.path) { try? fm.removeItem(at: u); n += 1 }
             }
         }
-        return archived
+        return n
     }
 
     // MARK: 文件夹
@@ -426,40 +402,6 @@ public final class Store: @unchecked Sendable {
         writeJSON(info, to: paperDir(id).appendingPathComponent("text.json"))
     }
 
-    public func moduleResult(_ id: String, _ mid: String) -> ModuleResult? {
-        let dir = paperDir(id).appendingPathComponent("analysis")
-        guard let text = try? String(contentsOf: dir.appendingPathComponent("\(mid).md"), encoding: .utf8) else { return nil }
-        let meta = (try? Data(contentsOf: dir.appendingPathComponent("\(mid).json"))).map { lenientDecode($0, default: ModuleMeta()) } ?? ModuleMeta()
-        return ModuleResult(text: text, meta: meta)
-    }
-
-    public func saveModule(_ id: String, _ mid: String, text: String, meta: ModuleMeta) {
-        let dir = paperDir(id).appendingPathComponent("analysis")
-        write(Data(text.utf8), to: dir.appendingPathComponent("\(mid).md"))
-        writeJSON(meta, to: dir.appendingPathComponent("\(mid).json"))
-    }
-
-    public func deleteModule(_ id: String, _ mid: String) {
-        let dir = paperDir(id).appendingPathComponent("analysis")
-        try? fm.removeItem(at: dir.appendingPathComponent("\(mid).md"))
-        try? fm.removeItem(at: dir.appendingPathComponent("\(mid).json"))
-    }
-
-    /// 已生成的模块 id（只看文件名，不读内容，供列表快速统计）
-    public func doneModules(_ id: String) -> Set<String> {
-        let dir = paperDir(id).appendingPathComponent("analysis")
-        let names = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
-        return Set(names.filter { $0.hasSuffix(".md") }.map { String($0.dropLast(3)) })
-    }
-
-    public func chat(_ id: String) -> [ChatMsg] {
-        readJSON([ChatMsg].self, from: paperDir(id).appendingPathComponent("chat.json")) ?? []
-    }
-
-    public func saveChat(_ id: String, _ msgs: [ChatMsg]) {
-        writeJSON(msgs, to: paperDir(id).appendingPathComponent("chat.json"))
-    }
-
     public func progress(_ id: String) -> Progress {
         readJSON(Progress.self, from: paperDir(id).appendingPathComponent("progress.json")) ?? Progress()
     }
@@ -476,8 +418,6 @@ public final class Store: @unchecked Sendable {
         // 旧配置升级：换成精简后的阅读模式；输出上限调大（思考过程也占输出额度，太小会被截断）；过高的思考强度降下来
         let hadVersion = ((try? JSONSerialization.jsonObject(with: d)) as? [String: Any])?["configVersion"] != nil
         if !hadVersion {
-            cfg.modes = AppConfig.defaultModes
-            cfg.defaultMode = "quick"
             for (k, def) in AppConfig().roles {
                 guard var r = cfg.roles[k] else { continue }
                 r.maxTokens = max(r.maxTokens ?? 0, def.maxTokens ?? 32000)
@@ -503,11 +443,7 @@ public final class Store: @unchecked Sendable {
                 cfg.focus = [cfg.focus.trimmingCharacters(in: .whitespacesAndNewlines), comm].filter { !$0.isEmpty }.joined(separator: "；")
             }
         }
-        if cfg.configVersion < 4 {
-            // 流程再精简：精读只保留方法、实验、不足
-            cfg.modes = AppConfig.defaultModes
-            cfg.configVersion = 4
-        }
+        if cfg.configVersion < 4 { cfg.configVersion = 4 }
         if cfg.configVersion < 8 {
             // 备用模型默认用 DeepSeek：额度用尽时自动切过去，恢复后切回
             if (cfg.roles["backup"]?.model ?? "").isEmpty, let ds = cfg.providers.first(where: { $0.preset == "deepseek" || (URL(string: $0.baseURL)?.host ?? "").hasSuffix("deepseek.com") }) {
@@ -518,24 +454,17 @@ public final class Store: @unchecked Sendable {
         }
         if cfg.configVersion < 7 {
             // 只保留读论文和对话两个模型：以前单独设的快速模型、多模态模型不再使用；旧的目的"学方法、复现""为我的研究所用"并入"学习论文"
-            if ["use", "learn"].contains(cfg.purpose) { cfg.purpose = "learn" }
         }
         if cfg.configVersion < 6 {
             // 模块精简为速读、方法、证据、评审意见（和对照真实审稿）
-            cfg.modes = AppConfig.defaultModes
-            cfg.moduleRoles = cfg.moduleRoles.filter { ["brief", "method", "experiments", "review", "realreview"].contains($0.key) }
             cfg.configVersion = 6
         }
         if cfg.configVersion < 13 {
             // 带读只留速读和精读
-            cfg.modes = AppConfig.defaultModes
-            if !cfg.modes.contains(where: { $0.id == cfg.defaultMode }) { cfg.defaultMode = "quick" }
-            cfg.moduleRoles = [:]
             cfg.configVersion = 13
         }
         if cfg.configVersion < 12 {
             // 带读改为：速读 · 思想与方法 · 启发；审稿评价单独放在真实审稿之后
-            cfg.modes = AppConfig.defaultModes
             cfg.configVersion = 12
         }
         if cfg.configVersion < 11 {
@@ -548,12 +477,10 @@ public final class Store: @unchecked Sendable {
         }
         if cfg.configVersion < 9 {
             // 不再按模块指定模型：速读用轻量档，其余用读论文的模型
-            cfg.moduleRoles = [:]
             cfg.configVersion = max(cfg.configVersion, 10)
             saveConfig(cfg)
         }
         for (k, v) in AppConfig().roles where cfg.roles[k] == nil { cfg.roles[k] = v }
-        if cfg.modes.isEmpty { cfg.modes = AppConfig.defaultModes }
         cfg.concurrency = min(max(cfg.concurrency, 1), 8)
         cfg.maxChars = max(cfg.maxChars, 20_000)
         // 旧版本只有一份研究画像：并入画像列表
@@ -565,14 +492,20 @@ public final class Store: @unchecked Sendable {
             cfg.researchProfile = ""
             cfg.profileFolder = ""
         }
-        let legacyGuide = cfg.readingGuide.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !legacyGuide.isEmpty {
-            var memory = cfg.memory(for: "")
-            if !memory.instructions.contains(legacyGuide) {
-                memory.instructions = [memory.instructions, legacyGuide].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        if cfg.configVersion < 14 {
+            // 论文阅读改成对话；阅读记忆合并成一个文本框（0.8.3 按画像分开的四栏偏好并进来，"明示要求"由 AppState 转进阅读边界）
+            if cfg.readingMemory.isEmpty {
+                let prefs = cfg.readingMemories.values.map(\.preferences.text).filter { !$0.isEmpty }
+                cfg.readingMemory = Engine.tidyMemory(prefs.joined(separator: "\n"))
             }
-            cfg.readingMemories[""] = memory
-            cfg.readingGuide = ""
+            let legacy = cfg.readingGuide.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !legacy.isEmpty {
+                var m = cfg.readingMemories[""] ?? ReadingMemory()
+                m.instructions = [m.instructions, legacy].filter { !$0.isEmpty }.joined(separator: "\n")
+                cfg.readingMemories[""] = m
+                cfg.readingGuide = ""
+            }
+            cfg.configVersion = 14
             saveConfig(cfg)
         }
         return cfg
@@ -581,8 +514,6 @@ public final class Store: @unchecked Sendable {
     public func saveConfig(_ cfg: AppConfig) {
         writeJSON(cfg, to: configURL)
     }
-
-    // MARK: 对比记录
 
 }
 
@@ -625,40 +556,5 @@ public struct PromptLibrary {
         var names: [String] = []
         names += (try? fm.contentsOfDirectory(atPath: Resources.prompts.path)) ?? []
         return Array(Set(names)).filter { $0.hasSuffix(".md") }.sorted()
-    }
-
-    /// 带读模块：文件名以数字开头的 .md，文件头（--- 之前）声明 id、title、order、role、deps、focus 等
-    /// 已经合并掉的模块。用户以前改过的这些文件不再当作模块加载
-    static let retired: Set<String> = ["01_profile.md", "02_overview.md", "03_motivation.md", "06_novelty.md", "07_weaknesses.md", "10_insights.md", "11_quiz.md"]
-
-    public func modules() -> [ModuleDef] {
-        var out: [ModuleDef] = []
-        for name in allFiles() where name.first?.isNumber == true && !PromptLibrary.retired.contains(name) {
-            let raw = self.raw(name)
-            guard let sep = raw.range(of: "\n---\n") else { continue }
-            var m = ModuleDef(id: "", title: "", order: 99, role: "strong", deps: [], focus: ["all"], needsReviews: false,
-                              desc: "", body: String(raw[sep.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines),
-                              pageImages: "", fileName: name, customized: isCustomized(name))
-            for line in raw[..<sep.lowerBound].split(separator: "\n") {
-                guard let c = line.firstIndex(of: ":") else { continue }
-                let k = line[..<c].trimmingCharacters(in: .whitespaces)
-                let v = line[line.index(after: c)...].trimmingCharacters(in: .whitespaces)
-                let list = { v.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } }
-                switch k {
-                case "id": m.id = v
-                case "title": m.title = v
-                case "order": m.order = Int(v) ?? 99
-                case "role": m.role = v
-                case "deps": m.deps = list()
-                case "focus": m.focus = list()
-                case "needs_reviews": m.needsReviews = v.lowercased() == "true"
-                case "desc": m.desc = v
-                case "page_images": m.pageImages = v
-                default: break
-                }
-            }
-            if !m.id.isEmpty { out.append(m) }
-        }
-        return out.sorted { $0.order < $1.order }
     }
 }

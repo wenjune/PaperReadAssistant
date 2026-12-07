@@ -38,9 +38,8 @@ struct SidebarView: View {
                     Picker("状态", selection: $state.statusFilter) {
                         Text("全部状态").tag("")
                         Text("缺全文").tag("notext")
-                        Text("待带读").tag("ready")
-                        Text("带读中").tag("partial")
-                        Text("已生成").tag("done")
+                        Text("未读").tag("ready")
+                        Text("在读").tag("partial")
                         Text("已读完").tag("finished")
                         Text("星标").tag("starred")
                     }
@@ -143,7 +142,6 @@ struct SidebarView: View {
         }
         Divider()
         let many = ids.count > 1 ? "（\(ids.count) 篇）" : ""
-        Button("带读\(many)") { runBatch(ids) }
         Button("获取全文\(many)") { state.engine.runBatch(ids.filter { !state.store.hasText($0) }, fetchOnly: true); state.syncBusy() }
         TranslationMenu(ids: ids)
         Divider()
@@ -156,18 +154,6 @@ struct SidebarView: View {
         Button("取回 PDF\(many)") { pdf(ids, "restore") }
         Divider()
         Button("删除\(many)…", role: .destructive) { confirmDelete(ids) }
-    }
-
-    func runBatch(_ ids: [String]) {
-        guard state.needModel() else { return }
-        if ids.count == 1 { state.selection = [ids[0]]; state.open(ids[0]); state.runPipeline(); return }
-        let est = state.engine.estimate(ids, modeID: state.config.defaultMode)
-        let a = NSAlert()
-        a.messageText = "批量带读 \(ids.count) 篇"
-        a.informativeText = "按「\(state.config.mode(state.config.defaultMode).name)」模式，大约需要调用模型 \(est.calls) 次，输入约 \(est.inputTokens / 10000) 万 token（粗略估算）。已经生成过的模块会跳过。任务在后台进行，可以随时停止。"
-        a.addButton(withTitle: "开始")
-        a.addButton(withTitle: "取消")
-        if a.runModal() == .alertFirstButtonReturn { state.engine.runBatch(ids, modeID: state.config.defaultMode); state.syncBusy() }
     }
 
     func pdf(_ ids: [String], _ op: String) {
@@ -257,7 +243,6 @@ struct RowView: View {
             HStack(spacing: 5) {
                 Circle().fill(color).frame(width: 7, height: 7)
                 Text(row.busy && !row.activity.isEmpty ? row.activity : (PaperRow.stateText[row.state] ?? "")).font(.caption2).foregroundStyle(row.busy ? Color.orange : Color.secondary).lineLimit(1)
-                if row.hasText { Text("\(row.done)/\(row.total)").font(.caption2).foregroundStyle(.secondary) }
                 if !row.meta.score.isEmpty { Text(row.meta.score).font(.caption2).foregroundStyle(.secondary) }
                 if row.hasTranslated { Text("译").font(.system(size: 9, weight: .semibold)).padding(.horizontal, 3).foregroundStyle(.green).background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 3)).help("有译文 PDF") }
                 if row.meta.starred == true { Image(systemName: "star.fill").font(.system(size: 8)).foregroundStyle(.yellow) }

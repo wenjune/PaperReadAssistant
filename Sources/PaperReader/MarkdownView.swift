@@ -110,6 +110,8 @@ struct MarkdownView: NSViewRepresentable {
     var onExplain: ((String) -> Void)?
     /// 不为空时，每一条列表项后面显示"深挖"入口
     var onDig: ((String) -> Void)?
+    /// 对话记录里每条回答下面的操作（加入笔记、复制、重新回答、处理笔记草稿）：动作和消息 id
+    var onAction: ((String, String) -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -174,7 +176,7 @@ struct MarkdownView: NSViewRepresentable {
                 text = MarkdownRenderer.render(md, pages: parent.pages, .init(streaming: s, revealed: revealed, dig: parent.onDig != nil))
             case let .chat(msgs, live, note, dir):
                 streaming = live != nil
-                text = MarkdownRenderer.renderChat(msgs, live: live, liveNote: note, pages: parent.pages, dir: dir)
+                text = MarkdownRenderer.renderChat(msgs, live: live, liveNote: note, pages: parent.pages, dir: dir, actions: parent.onAction != nil)
             }
             tv.textStorage?.setAttributedString(text)
             if scrollToTop, !isChat {
@@ -198,6 +200,10 @@ struct MarkdownView: NSViewRepresentable {
             if url.scheme == MarkdownRenderer.revealScheme, let n = Int(url.host ?? "") {
                 if !revealed.insert(n).inserted { revealed.remove(n) }
                 rerender(scrollToTop: false)
+                return true
+            }
+            if url.scheme == MarkdownRenderer.actionScheme {
+                if let a = url.host, let m = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "m" })?.value { parent?.onAction?(a, m) }
                 return true
             }
             if url.scheme == MarkdownRenderer.digScheme {

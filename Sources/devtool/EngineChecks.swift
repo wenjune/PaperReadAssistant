@@ -87,7 +87,6 @@ extension Checks {
         cfg.providers = [provider("openai"), provider("anthropic"), Provider(id: "mm", name: "MiniMax", kind: "anthropic", baseURL: "https://minimax.mock.test/anthropic")]
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
         cfg.concurrency = 3
-        cfg.deepWorkflow = false
         eng.config = cfg
 
         guard let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) else {
@@ -100,39 +99,50 @@ extension Checks {
         check("导入 PDF：页数与章节", info?.nPages == 15 && (info?.sections.count ?? 0) >= 8)
         check("标题是链接时用 PDF 里识别的标题替换", store.meta(m.id)?.title == "Attention Is All You Need", store.meta(m.id)?.title ?? "")
 
-        check("模块定义加载", eng.modules().map(\.id) == ["brief", "deep"], "\(eng.modules().map(\.id))")
-        let waves = Engine_waves(eng)
-        check("依赖编排：先速读，再精读", waves == [["brief"], ["deep"]], "\(waves)")
-        check("速读模式只需一次调用", eng.pendingModules(m.id, modeID: "quick") == ["brief"])
-
+        // 论文档案：一段话总结同时写进 summary.txt
         MockLLM.reset()
-        let run = eng.runPipeline(m.id, modeID: "deep")
-        await run.wait()
-        check("一键带读完成", run.status == .done, run.error)
-        let done = store.doneModules(m.id)
-        check("一键带读（速读 + 精读）两步都生成", done.sorted() == ["brief", "deep"], "\(done.sorted())")
-        let prof = store.moduleResult(m.id, "brief"), meth = store.moduleResult(m.id, "deep")
-        check("速读和方法都用读论文的模型", prof?.meta.model == "mock-strong" && meth?.meta.model == "mock-strong", "\(prof?.meta.model ?? "") \(meth?.meta.model ?? "")")
-        check("思考过程单独保存，不混进正文", meth?.meta.think.contains("推理") == true && meth?.text.contains("<think>") == false)
-        let deepReq = MockLLM.seen.first { MockLLM.userText($0).contains("<任务：精读>") }
-        check("精读带上了前面的速读", MockLLM.userText(deepReq).contains("前序带读结果") && MockLLM.userText(deepReq).contains("【速读】"))
-        check("一句话总结写入列表摘要", store.readString(m.id, "summary.txt") == "只用注意力机制做序列转换。", store.readString(m.id, "summary.txt"))
-        check("再次一键带读不重复生成", eng.pendingModules(m.id, modeID: "deep").isEmpty)
+        let dg = eng.makeDigest(m.id)
+        await dg.wait()
+        check("论文档案：生成一次，一段话总结写进列表摘要", dg.status == .done && store.digest(m.id).contains("## 章节") && store.readString(m.id, "summary.txt").hasPrefix("只用注意力机制做序列转换") && MockLLM.seen.count == 1, dg.error)
+        check("论文档案里取一段话总结", Store.digestSummary("## 一段话总结\n做了 X。\n\n## 章节\n- P1") == "做了 X。")
 
-        if let pages = eng.pages(for: m.id), let text = meth?.text {
-            let st = pages.stats(CiteParser.extract(text).cites)
-            check("引文核验：真引句通过、编造的被标出", st.total >= 3 && st.total % 3 == 0 && st.exact == st.missing && st.exact == st.pageOnly, "\(st)")
-        } else { check("引文核验", false) }
-
-
-        // 问答与图表
+        // 论文阅读：对话
+        let t1 = eng.readThreads(m.id).first!
         MockLLM.reset()
-        let c1 = eng.chat(m.id, message: "核心方法是什么？", quote: "self-attention")
-        await c1.wait()
-        check("问答保存到记录", c1.status == .done && store.chat(m.id).count == 2 && store.chat(m.id)[0].content.contains("> self-attention"))
-        let answer = store.chat(m.id).last
-        check("AI 推荐追问单独保存，用户提问只认发送的消息", answer?.suggestions == ["尚未发送的建议问题是什么？"] && answer?.content.contains("可以接着问") == false && (store.usage().last?.text == "核心方法是什么？"))
-        cfg.roles["chat"] = RoleConfig(provider: "po", model: "no-vision")
+        let a1 = eng.ask(m.id, thread: t1.id, message: "核心方法是什么？", quote: "self-attention")
+        await a1.wait()
+        let th1 = store.threads(m.id).first { $0.id == t1.id }
+        check("提问：问答保存到这个对话，引用的文字显示在问题里", a1.status == .done && th1?.messages.count == 2 && th1?.messages[0].content.contains("> self-attention") == true, a1.error)
+        check("默认标题换成第一个问题", th1?.title == "核心方法是什么？", th1?.title ?? "")
+        check("回答记下用了什么上下文、用量", th1?.messages.last?.contextNote?.hasPrefix("全文") == true && th1?.messages.last?.usage?.input == 1000)
+        let req1 = MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }
+        let msgs1 = req1?.body["messages"] as? [[String: Any]] ?? []
+        check("固定前缀：系统提示词（含读者信息和阅读边界）→ 论文信息和全文 → 本次任务和问题", msgs1.count >= 4 && (msgs1[0]["content"] as? String ?? "").contains("<阅读身份>") && (msgs1[0]["content"] as? String ?? "").contains("<边界>")
+              && (msgs1[1]["content"] as? String ?? "").contains("<论文全文>") && (msgs1[1]["content"] as? String ?? "").contains("<论文档案>") && MockLLM.userText(req1).contains("<本次任务>"), "\(msgs1.count)")
+        for _ in 0..<300 where eng.activeRun(m.id, "followup:\(t1.id)") != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let th1b = store.threads(m.id).first { $0.id == t1.id }
+        check("追问建议单独保存，不混在回答里；用户提问只认发送的消息", th1b?.suggestions == ["位置编码为什么用正弦？", "多头注意力有什么用？"] && th1b?.messages.last?.content.contains("位置编码为什么") == false && store.usage().last?.text == "核心方法是什么？")
+        check("论文日志记下这一轮的要点", store.paperLog(m.id).last?.text == "问核心方法；答只用注意力")
+        check("追问和日志用杂活模型（没配时是论文阅读模型）", MockLLM.seen.contains { MockLLM.userText($0).contains("<这一轮>") })
+
+        // 第二个对话：和第一个的开头完全一样（可以命中缓存），能看到论文日志
+        let t2 = eng.newThread(m.id)
+        MockLLM.reset()
+        await eng.ask(m.id, thread: t2.id, message: "实验怎么做的？").wait()
+        let req2 = MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }
+        let msgs2 = req2?.body["messages"] as? [[String: Any]] ?? []
+        check("同一篇论文的两个对话，开头（系统提示词、论文材料）完全一样", msgs2.count >= 3 && (msgs2[0]["content"] as? String) == (msgs1[0]["content"] as? String) && (msgs2[1]["content"] as? String) == (msgs1[1]["content"] as? String))
+        check("新对话看得到论文日志，但不带别的对话的记录", MockLLM.userText(req2).contains("<论文日志>") && MockLLM.userText(req2).contains("问核心方法") && !msgs2.contains { ($0["content"] as? String ?? "").contains("> self-attention") })
+        check("两个对话各自独立", store.threads(m.id).filter { $0.kind == "read" }.count == 2 && store.threads(m.id).first { $0.id == t2.id }?.messages.count == 2)
+
+        // 重新回答
+        let lastID = store.threads(m.id).first { $0.id == t2.id }!.messages.last!.id
+        eng.reanswer(m.id, t2.id, lastID)
+        await eng.activeRun(m.id, "ask:\(t2.id)")?.wait()
+        check("重新回答：同一个问题再问一次，替换原来的一问一答", store.threads(m.id).first { $0.id == t2.id }?.messages.count == 2 && store.threads(m.id).first { $0.id == t2.id }?.messages.last?.id != lastID)
+
+        // 图表提问
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "no-vision")
         eng.config = cfg
         var region: Data?
         if let doc = PDFDocument(url: store.pdfURL(m.id)), let page = doc.page(at: 2) {
@@ -141,110 +151,106 @@ extension Checks {
         }
         check("框选区域渲染成 PNG", region?.prefix(4) == Data([0x89, 0x50, 0x4E, 0x47]) && (region?.count ?? 0) > 2000, "\(region?.count ?? 0)")
         MockLLM.reset()
-        let c2 = eng.chat(m.id, message: "", image: region, page: 3)
+        let c2 = eng.ask(m.id, thread: t1.id, message: "", image: region, page: 3)
         await c2.wait()
-        let fig = store.chat(m.id)
+        let fig = store.threads(m.id).first { $0.id == t1.id }?.messages ?? []
         check("图表提问：截图存档并附在问题上", c2.status == .done && fig.count == 4 && fig[2].image?.hasPrefix("figures/") == true && fig[2].page == 3, c2.error)
-        check("模型不支持图像时退回纯文字", MockLLM.seen.count == 2 && c2.log.contains { $0.contains("不接受图像") })
-        cfg.roles["chat"] = nil
+        check("模型不支持图像时退回纯文字", c2.log.contains { $0.contains("不接受图像") })
+        check("图表提问带上了该页文字", MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }).contains("<第 3 页的文字>"))
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
         eng.config = cfg
-        check("图表提问带上了该页文字", MockLLM.userText(MockLLM.seen.last).contains("<第 3 页的文字>"))
-        // 问答和分析的分工：提问时带上正在看的部分，但不写进记录；按要求改写会带上上一版
-        MockLLM.reset()
-        let before = store.moduleResult(m.id, "deep")?.text ?? ""
-        await eng.chat(m.id, message: "这个为什么有效？", viewing: "方法与研究设计").wait()
-        check("问答带上正在看的部分，记录里只留问题本身", MockLLM.userText(MockLLM.seen.last).contains("正在看带读里的「方法与研究设计」") && store.chat(m.id).suffix(2).first?.content == "这个为什么有效？")
-        check("问答不改动分析", store.moduleResult(m.id, "deep")?.text == before && !before.isEmpty)
-        MockLLM.reset()
-        await eng.runModule(m.id, "deep", instruction: "多讲讲位置编码").wait()
-        let rev = MockLLM.seen.map { MockLLM.userText($0) }.filter { $0.contains("<任务") }
-        check("按要求改写：带上要求和上一版", !rev.isEmpty && rev.allSatisfy { $0.contains("多讲讲位置编码") && $0.contains("<上一版带读>") }, "\(rev.count)")
 
-        // 引文自检与修正
-        let withBad = store.moduleResult(m.id, "deep")?.text ?? ""
-        let rw = CiteParser.rewrite("甲【P3 \"old one\"】乙【P4·图1】丙【P5·表2 \"old two\"】", fixes: [0: (2, "new one"), 2: (6, "new two")])
-        check("引文改写：只换指定的那几条，保留图表编号", rw == "甲【P2 \"new one\"】乙【P4·图1】丙【P6·表2 \"new two\"】", rw)
-        check("模型给不出能核对上的引句时，保持标红", withBad.contains("this sentence was never written") && MockLLM.seen.contains { MockLLM.userText($0).contains("<需要修正的出处>") })
+        // 长对话：较早的部分压缩成摘要
+        for _ in 0..<300 where eng.activeRun(m.id, "followup:\(t1.id)") != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        eng.updateThread(m.id, t1.id) { t in
+            for i in 0..<10 { t.messages.append(ChatMsg(role: "user", content: "旧问题\(i)")); t.messages.append(ChatMsg(role: "assistant", content: "旧回答\(i)")) }
+        }
         MockLLM.reset()
-        MockLLM.repairFix = true
-        let fixRun = eng.runModule(m.id, "deep")
-        await fixRun.wait()
-        MockLLM.repairFix = false
-        let fixedText = store.moduleResult(m.id, "deep")?.text ?? ""
-        let fst = eng.pages(for: m.id)?.stats(CiteParser.extract(fixedText).cites)
-        check("引文自检：没核对到的引句对照原文修正后重新核验", fst?.missing == 0 && (fst?.exact ?? 0) >= 2 && !fixedText.contains("this sentence was never written") && fixRun.log.contains { $0.contains("修正了") }, "\(String(describing: fst)) \(fixRun.log)")
-        // 问答很长时只带最近 12 条，更早的只留问题
-        let savedChat = store.chat(m.id)
-        store.saveChat(m.id, (0..<10).flatMap { [ChatMsg(role: "user", content: "第\($0)个问题"), ChatMsg(role: "assistant", content: "第\($0)个回答")] })
+        await eng.ask(m.id, thread: t1.id, message: "继续").wait()
+        for _ in 0..<300 where eng.activeRun(m.id, "followup:\(t1.id)") != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let long1 = store.threads(m.id).first { $0.id == t1.id }!
+        check("对话太长时把较早的部分压缩成摘要，最近 8 条保留原文", long1.summary?.contains("核心方法") == true && long1.summarized == long1.messages.count - 8, "\(long1.summarized ?? -1) \(long1.messages.count)")
         MockLLM.reset()
-        await eng.chat(m.id, message: "接着问").wait()
-        let longChat = MockLLM.seen.last.map { ($0.body["messages"] as? [[String: Any]] ?? []).compactMap { $0["content"] as? String }.joined(separator: "\n") } ?? ""
-        check("问答很长时：最近 12 条带原文，更早的只留问过什么", longChat.contains("<更早的问答>") && longChat.contains("- 第0个问题") && longChat.contains("- 第3个问题") && !longChat.contains("第3个回答") && longChat.contains("第4个回答") && longChat.contains("第9个回答"))
-        store.saveChat(m.id, savedChat)
+        await eng.ask(m.id, thread: t1.id, message: "再问一个").wait()
+        let reqLong = MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }
+        let longMsgs = (reqLong?.body["messages"] as? [[String: Any]] ?? []).map { $0["content"] as? String ?? "" }
+        check("之后提问带摘要和最近几条，不再带被压缩的原文", longMsgs.contains { $0.contains("<这个对话较早部分的摘要>") } && !longMsgs.contains("旧问题0") && longMsgs.contains("旧问题9"))
 
-        // 逐点深挖
-        let doc = "## 审稿人会怎么看\n\n- **站得住的**：\n  - 点积注意力实现简单【P4 \"dot-product attention is much faster\"】，\n    而且省空间\n  - 并行度高\n- **存疑的**：长序列的代价只做了理论讨论【P6】\n\n## 值不值得精读\n\n必读。"
-        let t1 = Dig.find(doc, shown: "点积注意力实现简单⟦C0⟧，而且省空间")
-        check("深挖：把显示的文字对回源文件里的那一条（嵌套、折行、带引文）", t1?.line == 3 && t1?.insertAt == 5 && t1?.pad == "    " && t1?.text.contains("【P4") == true && t1?.text.hasSuffix("而且省空间") == true, "\(String(describing: t1))")
-        let d1 = Dig.insert(doc, t1, point: "点积", answer: "**依据**　有。\n\n# 判断\n成立。")
-        let l1 = d1.components(separatedBy: "\n")
-        check("深挖：结果作为引用块插在这一条下面、子列表之前", l1[5] == "" && l1[6] == "    > " + Dig.marker && l1[7] == "    >" && l1[8] == "    > **依据**　有。" && l1[9] == "    >" && l1[10] == "    > 判断" && l1[12] == "" && l1[13] == "  - 并行度高", d1)
-        let d2 = Dig.insert(d1, Dig.find(d1, shown: "点积注意力实现简单，而且省空间"), point: "点积", answer: "新的结论")
-        check("深挖：再点一次是替换，不是叠加", d2.components(separatedBy: Dig.marker).count == 2 && d2.contains("> 新的结论") && !d2.contains("依据") && d2.contains("  - 并行度高"), d2)
-        check("深挖：标签条目和对不上的文字不定位", Dig.find(doc, shown: "完全没有出现过的一句话内容") == nil && Dig.find(doc, shown: "短") == nil)
-        check("深挖：对不上位置时追加到文末", Dig.insert(doc, nil, point: "某一条", answer: "结论").hasSuffix("## 逐点深挖\n\n**针对**：某一条\n\n> 结论\n"))
+        // 笔记对话：整理结果先给草稿，研究者决定替换、加入或放弃
+        store.writeString(m.id, "notes.md", "位置编码很关键\n为什么用正弦")
+        let nt = eng.thread(m.id, kind: "notes")
         MockLLM.reset()
-        let briefBefore = store.moduleResult(m.id, "brief")?.text ?? ""
-        store.saveModule(m.id, "brief", text: doc, meta: ModuleMeta())
-        await eng.dig(m.id, "brief", shown: "存疑的：长序列的代价只做了理论讨论⟦C1⟧").wait()
-        let digReq = MockLLM.userText(MockLLM.seen.last), dug = store.moduleResult(m.id, "brief")?.text ?? ""
-        check("深挖：只带标注页的前后几页，不发全文", MockLLM.seen.count == 1 && digReq.contains("[[P5]]") && digReq.contains("[[P6]]") && digReq.contains("[[P7]]") && !digReq.contains("[[P2]]") && !digReq.contains("<论文全文>"), "\(MockLLM.seen.count)")
-        check("深挖：结果写回这一条下面，其余内容不动", dug.contains("【P6】\n\n  > " + Dig.marker) && dug.hasSuffix("## 值不值得精读\n\n必读。") && dug.contains("  - 并行度高"), dug)
-        store.saveModule(m.id, "brief", text: briefBefore, meta: store.moduleResult(m.id, "brief")?.meta ?? ModuleMeta())
-        // 长论文的深读只带相关章节
-        let secs: [[String: Any]] = [("abstract", 800), ("intro", 9000), ("method", 20000), ("experiments", 18000), ("appendix", 30000)].enumerated().map { i, x in
-            ["title": x.0, "kind": x.0, "page": i + 1, "text": String(repeating: "字", count: x.1)] }
-        let longJSON = try! JSONSerialization.data(withJSONObject: ["nPages": 30, "nChars": 77800, "source": "t", "isPDF": true, "time": 0, "sections": secs])
-        let long = try! JSONDecoder().decode(TextInfo.self, from: longJSON)
-        let fo = Engine.paperContext(long, focus: ["method"], budget: 200000, focusOnly: true).text
-        check("长论文的深读只带相关章节，其余只留开头", Engine.canFocus(long, focus: ["method"]) && !Engine.canFocus(long, focus: ["all"]) && !Engine.canFocus(long, focus: ["related"]) && fo.count < 24000 && fo.count > 21000, "\(fo.count)")
+        await eng.ask(m.id, thread: nt.id, message: "整理一下笔记", display: "一键整理笔记").wait()
+        let nm = store.threads(m.id).first { $0.id == "notes" }!.messages
+        check("笔记对话：带上当前笔记，整理结果是草稿，笔记本身没变", MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }).contains("<当前笔记>") && nm.last?.proposal?.contains("## 方法") == true
+              && nm.last?.content.contains("<新笔记>") == false && nm.first?.content == "一键整理笔记" && store.readString(m.id, "notes.md") == "位置编码很关键\n为什么用正弦")
+        eng.resolveProposal(m.id, "notes", nm.last!.id, "replace")
+        check("替换笔记：换成草稿，旧笔记留作备份，可以撤销", store.readString(m.id, "notes.md").hasPrefix("## 方法") && store.threads(m.id).first { $0.id == "notes" }?.messages.last?.proposalState == "replace")
+        eng.undoNotesReplace(m.id)
+        check("撤销替换", store.readString(m.id, "notes.md") == "位置编码很关键\n为什么用正弦")
+        eng.appendToNotes(m.id, "一条回答")
+        check("加入笔记：接在笔记后面，原来的还在", store.readString(m.id, "notes.md").hasPrefix("位置编码很关键") && store.readString(m.id, "notes.md").contains("一条回答") && store.usage().last?.kind == "saved")
+
+        // 按需取页
+        let rp = eng.relevantPages(m.id, query: "positional encoding sinusoid")
+        check("按问题找最相关的几页", !rp.isEmpty && rp.count <= 4, "\(rp)")
+
+        // 支持缓存的模型：记下来，之后笔记、关联的对话也带全文
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "cache-model")
+        eng.config = cfg
+        MockLLM.reset()
+        await eng.ask(m.id, thread: t2.id, message: "缓存测试").wait()
+        check("缓存命中：记下这个模型支持缓存，回答注明命中比例", store.threads(m.id).first { $0.id == t2.id }?.messages.last?.contextNote?.contains("缓存命中 90%") == true)
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
+        eng.config = cfg
+        MockLLM.reset()
+        let lt = eng.thread(m.id, kind: "links")
+        await eng.ask(m.id, thread: lt.id, message: "解释一下 positional encoding").wait()
+        let lreq = MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }
+        check("没确认支持缓存的模型：关联对话只带论文档案和相关的几页", !((lreq?.body["messages"] as? [[String: Any]])?[1]["content"] as? String ?? "").contains("<论文全文>") && MockLLM.userText(lreq).contains("<论文原文（相关的几页）>")
+              && store.threads(m.id).first { $0.id == "links" }?.messages.last?.contextNote?.hasPrefix("论文档案") == true)
+        // Anthropic 协议加缓存标记
+        cfg.roles["strong"] = RoleConfig(provider: "pa", model: "mock-strong")
+        eng.config = cfg
+        MockLLM.reset()
+        await eng.ask(m.id, thread: t2.id, message: "Anthropic 测试").wait()
+        let areq = MockLLM.seen.first { ($0.body["messages"] as? [[String: Any]])?.count ?? 0 > 2 }
+        let sysBlock = (areq?.body["system"] as? [[String: Any]])?.first
+        let paperBlock = ((areq?.body["messages"] as? [[String: Any]])?.first?["content"] as? [[String: Any]])?.last
+        check("Anthropic 协议：系统提示词和论文材料加 cache_control", sysBlock?["cache_control"] != nil && paperBlock?["cache_control"] != nil)
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
+        eng.config = cfg
+
         // 备用模型
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
         cfg.roles["backup"] = RoleConfig(provider: "pa", model: "mock-fast")
         eng.config = cfg
-        let b = eng.runModule(m.id, "deep")
+        let b = eng.ask(m.id, thread: t2.id, message: "备用模型测试")
         await b.wait()
-        check("主模型失败后自动切到备用模型", b.status == .done && store.moduleResult(m.id, "deep")?.meta.model == "mock-fast", b.error)
+        check("主模型失败后自动切到备用模型", b.status == .done && store.threads(m.id).first { $0.id == t2.id }?.messages.last?.model == "mock-fast", b.error)
 
         // 额度用尽 → 切到备用模型，记住恢复时间；恢复前直接用备用模型；到点后切回
+        func lastModel() -> String { store.threads(m.id).first { $0.id == t2.id }?.messages.last?.model ?? "" }
         cfg.roles["strong"] = RoleConfig(provider: "mm", model: "quota-hard")
         cfg.roles["backup"] = RoleConfig(provider: "pa", model: "mock-fast")
         eng.config = cfg
         MockLLM.reset()
         MockLLM.hardQuota = true
         let tq = Date()
-        let f1 = eng.runModule(m.id, "deep")
+        let f1 = eng.ask(m.id, thread: t2.id, message: "额度测试")
         await f1.wait()
         let fb = eng.fallbacks["mm|quota-hard"]
-        check("额度用尽：切到备用模型，按额度接口给的时间记下何时切回", f1.status == .done && store.moduleResult(m.id, "deep")?.meta.model == "mock-fast" && fb?.backup == "mock-fast"
+        check("额度用尽：切到备用模型，按额度接口给的时间记下何时切回", f1.status == .done && lastModel() == "mock-fast" && fb?.backup == "mock-fast"
               && (fb?.until.timeIntervalSinceNow ?? 0) > 3000 && f1.log.contains { $0.contains("切到备用模型") } && Date().timeIntervalSince(tq) < 15, "\(f1.error) \(f1.log)")
         MockLLM.reset()
-        await eng.runModule(m.id, "deep").wait()
-        check("恢复之前不再试主模型，直接用备用模型", !MockLLM.seen.contains { $0.body["model"] as? String == "quota-hard" } && store.moduleResult(m.id, "deep")?.meta.model == "mock-fast")
+        await eng.ask(m.id, thread: t2.id, message: "额度测试 2").wait()
+        check("恢复之前不再试主模型，直接用备用模型", !MockLLM.seen.contains { $0.body["model"] as? String == "quota-hard" } && lastModel() == "mock-fast")
         MockLLM.hardQuota = false
         eng.expireFallbacks()
         MockLLM.reset()
-        let f3 = eng.runModule(m.id, "deep")
+        let f3 = eng.ask(m.id, thread: t2.id, message: "额度测试 3")
         await f3.wait()
-        check("到恢复时间后自动切回主模型", eng.fallbacks.isEmpty && store.moduleResult(m.id, "deep")?.meta.model == "quota-hard" && f3.log.contains { $0.contains("切回主模型") }, "\(f3.log)")
-        MockLLM.hardQuota = true
-        await eng.runModule(m.id, "deep").wait()
-        eng.recoveryScale = 0
-        MockLLM.hardQuota = false
-        MockLLM.reset()
-        await eng.runModule(m.id, "deep").wait()
-        check("MiniMax 额度提前恢复时（查额度接口确认）提前切回", eng.fallbacks.isEmpty && store.moduleResult(m.id, "deep")?.meta.model == "quota-hard" && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") })
-        eng.recoveryScale = 1
+        check("到恢复时间后自动切回主模型", eng.fallbacks.isEmpty && lastModel() == "quota-hard" && f3.log.contains { $0.contains("切回主模型") }, "\(f3.log)")
 
         // MiniMax 订阅额度用尽 → 等重置后继续
         cfg.roles["strong"] = RoleConfig(provider: "mm", model: "quota-model")
@@ -253,11 +259,12 @@ extension Checks {
         MockLLM.reset()
         MockLLM.quotaExhausted = true
         let t0 = Date()
-        let qr = eng.runModule(m.id, "deep")
+        let qr = eng.ask(m.id, thread: t2.id, message: "订阅额度测试")
         await qr.wait()
         check("MiniMax 额度用尽：查询额度、等待重置、自动继续", qr.status == .done && qr.log.contains { $0.contains("额度已用尽") } && MockLLM.seen.contains { $0.path.hasSuffix("/token_plan/remains") }, "\(qr.error) \(qr.log)")
         check("额度接口用订阅 Key 鉴权", MockLLM.seen.first { $0.path.hasSuffix("/token_plan/remains") }?.headers["Authorization"] == "Bearer sk-cp-test")
-        check("额度用尽时不盲目重试（最多 2 次请求后就去查额度）", Date().timeIntervalSince(t0) < 20 && MockLLM.seen.prefix(3).map(\.path).last?.hasSuffix("/token_plan/remains") == true, "\(MockLLM.seen.map(\.path))")
+        check("额度用尽时不盲目重试", Date().timeIntervalSince(t0) < 20)
+        MockLLM.quotaExhausted = false
 
         // 导出、搜索
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
@@ -267,23 +274,28 @@ extension Checks {
         store.upsert([m2])
         _ = try? await eng.ingest(m2.id, data: pdf, source: "测试")
         let md = eng.exportMarkdown(m.id)
-        check("导出 Markdown 含各模块和问答", md.contains("# 精读") && md.contains("# 问答记录") && md.hasPrefix("# Attention Is All You Need"))
+        check("导出 Markdown 含笔记和各个对话", md.contains("# 我的笔记") && md.contains("核心方法是什么") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
-        let hits = LibrarySearch.search("位置编码", store: store, modules: eng.modules())
+        let hits = LibrarySearch.search("位置编码", store: store)
         check("全库搜索命中笔记", hits.contains { $0.place == "notes" && $0.paperID == m.id })
-        check("全库搜索命中分析内容和标签", !LibrarySearch.search("模拟输出", store: store, modules: eng.modules()).isEmpty && LibrarySearch.search("测试", store: store, modules: eng.modules()).contains { $0.place == "title" })
-        let est = eng.estimate([m2.id], modeID: "deep")
-        check("批量前估算调用次数和 token", est.calls == 4 && est.inputTokens > 20_000, "\(est)")
+        check("全库搜索命中对话和标签", LibrarySearch.search("核心方法", store: store).contains { $0.place == "chat" } && LibrarySearch.search("测试", store: store).contains { $0.place == "title" })
+
+        // 旧版的问答记录变成"对话 1"
+        let oldDir = store.paperDir(m2.id)
+        try? JSONEncoder().encode([ChatMsg(role: "user", content: "旧问题"), ChatMsg(role: "assistant", content: "旧回答")]).write(to: oldDir.appendingPathComponent("chat.json"))
+        try? FileManager.default.removeItem(at: oldDir.appendingPathComponent("threads.json"))
+        check("旧版问答记录迁移成第一个对话", store.threads(m2.id).first?.title == "对话 1" && store.threads(m2.id).first?.messages.count == 2 && !FileManager.default.fileExists(atPath: oldDir.appendingPathComponent("chat.json").path))
 
         // 取消
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
         eng.config = cfg
         client.backoffScale = 1
-        let cr = eng.runModule(m2.id, "deep")
+        let cr = eng.ask(m2.id, thread: eng.readThreads(m2.id).first!.id, message: "会被取消")
         try? await Task.sleep(nanoseconds: 300_000_000)
         cr.cancel()
         await cr.wait()
         check("任务可以取消", cr.status == .cancelled, "\(cr.status) \(cr.error)")
+        for _ in 0..<200 where eng.activeCount > 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
         check("任务结束后不再占用活动计数", eng.activeCount == 0 && !eng.isBusy(m2.id))
     }
 
@@ -324,28 +336,27 @@ extension Checks {
         let s2 = Store(root: dst)
         let sec = MemorySecrets()
         let rep = Migration.importWebData(from: web, store: s2, secrets: sec)
-        check("迁移：论文、分析、服务商数量", rep.papers == 1 && rep.analyses == 1 && rep.providers == 1, "\(rep)")
+        check("迁移：论文、服务商数量（旧分析不再导入）", rep.papers == 1 && rep.providers == 1, "\(rep)")
         check("迁移：元数据", s2.meta("ax_1")?.tags == ["a", "b"] && s2.meta("ax_1")?.pdfURL == "https://arxiv.org/pdf/1" && s2.meta("ax_1")?.extra["k"] == "v")
-        check("迁移：分析内容和元信息", s2.moduleResult("ax_1", "method")?.text == "# 旧分析【P3】" && s2.moduleResult("ax_1", "method")?.meta.model == "old-model" && s2.moduleResult("ax_1", "method")?.meta.usage.input == 10)
         check("迁移：问答、笔记、进度", s2.chat("ax_1").count == 2 && s2.readString("ax_1", "notes.md") == "旧笔记" && s2.progress("ax_1").finished)
         check("迁移：服务商配置和 Key", s2.loadConfig().providers.first?.baseURL == "https://api.deepseek.com/v1" && s2.loadConfig().roles["strong"]?.model == "deepseek-chat" && sec.key(for: "p1") == "sk-old" && s2.loadConfig().focus == "旧方向")
         let again = Migration.importWebData(from: web, store: s2, secrets: sec)
-        check("重复迁移不会重复导入", again.analyses == 0 && again.providers == 0 && s2.library().order.count == 1)
+        check("重复迁移不会重复导入", again.providers == 0 && s2.library().order.count == 1)
 
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
-        check("自带提示词可读", pl.text("_system.md").contains("先定位证据") && pl.modules().count == 2)
-        let name = "03_deep.md"
+        check("自带提示词可读", pl.text("_system.md").contains("准确性") && !pl.text("_ask.md").isEmpty && !pl.text("_digest.md").isEmpty)
+        let name = "_ask.md"
         // 旧版本整份覆盖的提示词：移到"旧版改动"保存，不再生效
         try? fm.createDirectory(at: s2.userPromptsDir, withIntermediateDirectories: true)
-        try? pl.raw(name).replacingOccurrences(of: "title: 思想与方法", with: "title: 旧改动").write(to: s2.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        try? "旧改动".write(to: s2.userPromptsDir.appendingPathComponent(name), atomically: true, encoding: .utf8)
         let moved = pl.retireOverrides()
-        check("旧版整份覆盖的提示词移到旧版改动，不再挡住自带的新版本", moved == [name] && pl.modules().first { $0.id == "deep" }?.title == "精读" && fm.fileExists(atPath: s2.userPromptsDir.appendingPathComponent("旧版改动/\(name)").path))
+        check("旧版整份覆盖的提示词移到旧版改动，不再挡住自带的新版本", moved == [name] && pl.text(name) != "旧改动" && fm.fileExists(atPath: s2.userPromptsDir.appendingPathComponent("旧版改动/\(name)").path))
 
         // 配置向后兼容
         let old = Data(#"{"providers":[],"focus":"x","roles":{"strong":{"provider":"a","model":"b"}}}"#.utf8)
         let cfg = lenientDecode(old, default: AppConfig())
-        check("旧版配置缺字段时仍能读取", cfg.focus == "x" && cfg.roles["strong"]?.model == "b" && cfg.maxChars == 160_000 && cfg.modes.count == 2)
+        check("旧版配置缺字段时仍能读取", cfg.focus == "x" && cfg.roles["strong"]?.model == "b" && cfg.maxChars == 160_000 && cfg.followUps)
     }
 
     @MainActor
@@ -434,11 +445,6 @@ extension Checks {
         check("资料库整体搬到新位置后可用", s2.library().order.count == 2 && s2.hasPDF(a.id) && s2.textInfo(b.id) != nil)
     }
 
-    @MainActor
-    static func Engine_waves(_ eng: Engine) -> [[String]] {
-        let mods = eng.modules()
-        return eng.testWaves(mods.map(\.id).filter { $0 != "realreview" })
-    }
 }
 
 final class Counter: @unchecked Sendable {
@@ -471,7 +477,8 @@ extension Checks {
         store.upsert([a, b, c])
         if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("1706.03762.pdf")) {
             _ = try? await eng.ingest(a.id, data: pdf, source: "https://arxiv.org/pdf/1706.03762")
-            await eng.runPipeline(a.id, modeID: "deep").wait()
+            store.writeString(a.id, "digest.md", "## 一段话总结\n只用注意力机制做序列转换：训练更快、翻译更好，长序列的计算量是主要代价。\n\n## 章节\n- P1–2 引言\n")
+            store.writeString(a.id, "summary.txt", "只用注意力机制做序列转换：训练更快、翻译更好，长序列的计算量是主要代价。")
         }
         if let pdf = try? Data(contentsOf: fixtures.appendingPathComponent("2308.04079.pdf")) {
             _ = try? await eng.ingest(c.id, data: pdf, source: "https://arxiv.org/pdf/2308.04079")
@@ -509,14 +516,16 @@ extension Checks {
         attn = softmax(Q @ K.T / sqrt(d_k)) @ V
         ```
         """
-        var meta = store.moduleResult(a.id, "deep")?.meta ?? ModuleMeta()
-        meta.seconds = 41; meta.usage = Usage(input: 18234, output: 2210)
-        store.saveModule(a.id, "method", text: sample, meta: meta)
-        store.saveModule(a.id, "experiments", text: "### Q1. 为什么点积注意力要除以 √d_k？\n\n> **参考答案**：维度大时点积的数值会变大，softmax 进入梯度极小的区域【P4 \"pushing the softmax function into regions where it has extremely small gradients\"】。\n\n### Q2. 如果去掉位置编码会怎样？\n\n> **参考答案**：模型将无法区分词序。", meta: meta)
+        var t = ChatThread(id: "t_1", kind: "read", title: "核心方法")
+        var q = ChatMsg(role: "user", content: "核心方法是什么？用通俗的话讲讲")
+        q.time = 1
+        var ans = ChatMsg(role: "assistant", content: sample, model: "mock-strong")
+        ans.contextNote = "全文（缓存命中 88%）"
+        t.messages = [q, ans]
+        t.suggestions = ["位置编码为什么用正弦函数？", "多头注意力到底多了什么？"]
+        store.saveThreads(a.id, [t, ChatThread(id: "t_2", kind: "read", title: "实验设计")])
         store.writeString(a.id, "notes.md", "位置编码这块值得细看。")
-        var p = Progress(); p.read = ["brief"]
-        store.saveProgress(a.id, p)
-        UserDefaults.standard.set("method", forKey: "tab:ax_1706.03762")
+        UserDefaults.standard.set("read", forKey: "tab:ax_1706.03762")
         print("演示资料库：\(dir.path)")
     }
 }

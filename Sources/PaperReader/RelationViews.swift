@@ -145,10 +145,10 @@ struct RelatedRow: View {
     }
 }
 
-/// 一块 AI 解释：没解释过时是一个按钮，解释过就显示内容（已经自动记进笔记）
+/// 让 AI 解释的按钮：问题和回答出现在这篇论文"关联"的对话框里，可以接着追问
 struct ExplainBlock: View {
     @EnvironmentObject var state: AppState
-    /// 记在哪篇论文的关联和笔记里
+    /// 在哪篇论文的关联对话里问
     var pid: String
     var kind: String
     var name: String
@@ -156,27 +156,10 @@ struct ExplainBlock: View {
     var related: PaperLinks.Related? = nil
 
     var body: some View {
-        let _ = state.engine.linksVersion
-        let key = Engine.explainKey(kind, name)
-        let text = state.store.links(pid)?.explains?[key]
-        let running = state.engine.runs.contains { $0.isActive && $0.kind == "explain" && $0.paperID == pid && $0.moduleID == key }
-        VStack(alignment: .leading, spacing: 3) {
-            if let text {
-                Text(label).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(text).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Text("已记进笔记").font(.caption2).foregroundStyle(.tertiary)
-                    Button("重新解释") { run() }.buttonStyle(.link).font(.caption2).disabled(running)
-                }
-            } else if running {
-                HStack(spacing: 6) { ProgressView().controlSize(.small); Text("\(label)…").font(.caption).foregroundStyle(.secondary) }
-            } else {
-                Button(label) { run() }.controlSize(.small)
-            }
-        }
+        Button { state.explainInLinks(pid, kind: kind, name: name, related: related) } label: { Label(label, systemImage: "sparkles") }
+            .controlSize(.small).disabled(state.engine.activeRun(pid, "ask:links") != nil)
+            .help("问题和回答会出现在下面的对话框里，可以接着追问；觉得有用再加入笔记")
     }
-
-    func run() { if state.needModel() { state.engine.explain(pid, kind: kind, name: name, related: related); state.syncBusy() } }
 }
 
 /// 点开一个节点或一行之后看到的信息：是什么、和谁有关，以及可以让 AI 做的事
@@ -208,7 +191,7 @@ struct NodeInfo: View {
             case "paper":
                 let sum = state.store.readString(node.id, "summary.txt")
                 let note = state.store.meta(node.id)?.note ?? ""
-                Text(sum.isEmpty ? (note.isEmpty ? "还没有速读过这篇论文。" : note) : sum).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text(sum.isEmpty ? (note.isEmpty ? "还没有这篇论文的一段话总结。" : note) : sum).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 if let v = state.store.meta(node.id)?.venueInfo?.name, !v.isEmpty { Text(v).font(.caption).foregroundStyle(.secondary) }
                 Button("打开这篇论文") { state.openFromAnywhere(node.id) }.controlSize(.small)
             default:
@@ -248,7 +231,7 @@ struct NodeMenu: View {
     }
 
     func run(_ kind: String, _ name: String, _ r: PaperLinks.Related?) {
-        if state.needModel() { state.engine.explain(pid, kind: kind, name: name, related: r); state.syncBusy(); state.show("解释完会显示在这里，并自动记进笔记") }
+        state.explainInLinks(pid, kind: kind, name: name, related: r)
     }
 }
 
@@ -318,7 +301,7 @@ struct RelatedDetailRow: View {
     @ViewBuilder var detail: some View {
         if let hit = Relations.match(r.title, in: all.papers) {
             let sum = state.store.readString(hit, "summary.txt")
-            Text(sum.isEmpty ? "还没有速读过这篇论文。" : sum).font(.callout)
+            Text(sum.isEmpty ? "还没有这篇论文的一段话总结。" : sum).font(.callout)
         } else {
             ExplainBlock(pid: pid, kind: "paper", name: r.title, label: "介绍这篇论文", related: r)
         }
@@ -340,6 +323,8 @@ struct LinksTab: View {
             let _ = state.engine.linksVersion
             let links = state.store.links(pid)
             let running = state.engine.activeRun(pid, "links") != nil
+            let t = state.detail?.threads.first { $0.id == "links" } ?? state.engine.thread(pid, kind: "links")
+            VSplitView {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Picker("", selection: $mode) { Text("列表").tag(0); Text("关系图").tag(1) }.pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -357,7 +342,10 @@ struct LinksTab: View {
                         Text("让 AI 整理这篇论文和其他工作、理论之间的关系：\n用到了哪些理论和方法，接着谁的工作做，和谁对比，值得接着读哪几篇。").font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }.padding(.horizontal, 20).padding(.vertical, 12)
+            }.padding(.horizontal, 20).padding(.vertical, 12).frame(minHeight: 160, idealHeight: 380)
+            ChatPanel(pid: pid, thread: t, tools: t.messages.isEmpty ? nil : AnyView(HStack { Spacer(); Button("清空对话") { state.clearThread(t.id) }.buttonStyle(.link).font(.caption) }))
+                .frame(minHeight: 170, idealHeight: 260)
+            }
         }
     }
 
@@ -459,119 +447,5 @@ struct GraphPage: View {
                 ForEach(next.prefix(30)) { r in RelatedRow(item: r.item, citedBy: r.citedBy.count) }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-}
-
-/// 思维导图：把 Markdown 大纲画成从左到右展开的树
-struct MindMapView: View {
-    var text: String
-    var title: String
-    @State private var pz = PanZoom()
-
-    static let fills: [Color] = [.accentColor, .green, .orange, .purple, .pink]
-
-    var body: some View {
-        let boxes = Outline.parse(text, title: title).map { Outline.layout($0) } ?? []
-        let bounds = boxes.reduce(CGRect.null) { $0.union($1.rect) }
-        GeometryReader { geo in
-            // 默认缩放到刚好放进窗口
-            let fit = boxes.isEmpty ? 1 : min(1.15, min((geo.size.width - 40) / max(bounds.width, 1), (geo.size.height - 40) / max(bounds.height, 1)))
-            let s = fit * pz.scale
-            let origin = CGPoint(x: (geo.size.width - bounds.width * s) / 2 + pz.offset.width, y: (geo.size.height - bounds.height * s) / 2 + pz.offset.height)
-            Canvas { ctx, _ in
-                func frame(_ b: Outline.Box) -> CGRect { CGRect(x: origin.x + b.rect.minX * s, y: origin.y + b.rect.minY * s, width: b.rect.width * s, height: b.rect.height * s) }
-                let byID = Dictionary(uniqueKeysWithValues: boxes.map { ($0.id, $0) })
-                for b in boxes {
-                    guard let p = b.parent.flatMap({ byID[$0] }) else { continue }
-                    let a = frame(p), c = frame(b)
-                    var path = Path()
-                    let from = CGPoint(x: a.maxX, y: a.midY), to = CGPoint(x: c.minX, y: c.midY), mid = (from.x + to.x) / 2
-                    path.move(to: from)
-                    path.addCurve(to: to, control1: CGPoint(x: mid, y: from.y), control2: CGPoint(x: mid, y: to.y))
-                    ctx.stroke(path, with: .color(Self.fills[min(b.depth, Self.fills.count - 1)].opacity(0.55)), lineWidth: 1.4)
-                }
-                for b in boxes {
-                    let r = frame(b), color = Self.fills[min(b.depth, Self.fills.count - 1)]
-                    let shape = Path(roundedRect: r, cornerRadius: 6 * s)
-                    ctx.fill(shape, with: .color(color.opacity(b.depth == 0 ? 0.9 : 0.14)))
-                    ctx.stroke(shape, with: .color(color.opacity(0.6)), lineWidth: 1)
-                    ctx.draw(Text(b.text).font(.system(size: max(13 * s, 6), weight: b.depth == 0 ? .semibold : .regular)).foregroundStyle(b.depth == 0 ? Color.white : Color.primary),
-                             at: CGPoint(x: r.midX, y: r.midY))
-                }
-            }
-            .contentShape(Rectangle())
-            .panZoom($pz)
-            .overlay(alignment: .bottomTrailing) { ZoomButtons(pz: $pz).padding(10) }
-        }
-    }
-}
-
-/// 词云：出现得越多的词越大
-struct CloudView: View {
-    var terms: [(word: String, count: Int)]
-    static let colors: [Color] = [.accentColor, .orange, .green, .purple, .pink, .teal]
-
-    var body: some View {
-        let top = CGFloat(terms.first?.count ?? 1), low = CGFloat(terms.last?.count ?? 1)
-        ScrollView {
-            FlowLayout(spacing: 10) {
-                ForEach(Array(terms.enumerated()), id: \.offset) { i, t in
-                    let f = top == low ? 0.5 : (CGFloat(t.count) - low) / (top - low)
-                    Text(t.word).font(.system(size: 13 + 25 * f, weight: f > 0.5 ? .semibold : .regular))
-                        .foregroundStyle(Self.colors[i % Self.colors.count].opacity(0.55 + 0.45 * f)).help("出现 \(t.count) 次")
-                }
-            }.padding(16)
-        }
-    }
-}
-
-/// 笔记页里的"导图"：AI 生成、可以改大纲、可以导出到 draw.io
-struct MindMapPane: View {
-    @EnvironmentObject var state: AppState
-    var pid: String
-    @State private var editing = false
-    @State private var draft = ""
-
-    var body: some View {
-        let text = state.detail?.mindmap ?? ""
-        let running = state.engine.activeRun(pid, "mindmap") != nil
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Button(text.isEmpty ? "AI 生成思维导图" : "重新生成") { if state.needModel() { editing = false; state.engine.makeMindmap(pid) } }.disabled(running)
-                    .help("根据带读分析、你的笔记和批注生成；你的笔记要点会标 ★")
-                if running { ProgressView().controlSize(.small) }
-                if !text.isEmpty {
-                    Button(editing ? "完成" : "改大纲") {
-                        if editing { state.store.saveMindmap(pid, draft); state.reloadDetail() } else { draft = text }
-                        editing.toggle()
-                    }.help("思维导图就是一份带缩进的大纲，改文字、增删行、调缩进都会反映到图上")
-                    Spacer()
-                    Menu("导出") {
-                        Button("draw.io 文件（可以继续编辑）") { export(text, "drawio") }
-                        Button("Markdown 大纲（可以导入 XMind、幕布、Obsidian）") { export(text, "md") }
-                    }.fixedSize()
-                }
-            }
-            if editing {
-                TextEditor(text: $draft).font(.system(size: 13, design: .monospaced))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color.primary.opacity(0.15)))
-            } else if text.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "list.bullet.indent").font(.largeTitle).foregroundStyle(.tertiary)
-                    Text("把这篇论文的带读分析和你的笔记整理成一张思维导图。").font(.callout).foregroundStyle(.secondary)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                MindMapView(text: text, title: state.detail?.meta.title ?? "").background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))
-            }
-        }
-    }
-
-    func export(_ text: String, _ ext: String) {
-        guard let root = Outline.parse(text, title: state.detail?.meta.title ?? "") else { return }
-        let name = (state.detail?.meta.title ?? "思维导图").replacingOccurrences(of: "/", with: "-").prefix(60) + " 思维导图." + ext
-        let url = state.store.exportsDir.appendingPathComponent(String(name))
-        try? FileManager.default.createDirectory(at: state.store.exportsDir, withIntermediateDirectories: true)
-        try? (ext == "drawio" ? Outline.drawio(root) : Outline.markdown(root)).write(to: url, atomically: true, encoding: .utf8)
-        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 }

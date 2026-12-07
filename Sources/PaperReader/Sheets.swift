@@ -101,21 +101,21 @@ struct SearchSheet: View {
 
     var body: some View {
         SheetFrame(title: "全库搜索", width: 720, height: 560) {
-            TextField("搜索标题、标签、所有带读分析、笔记、审稿意见和问答", text: $query).textFieldStyle(.roundedBorder)
+            TextField("搜索标题、标签、一段话总结、笔记、批注和对话", text: $query).textFieldStyle(.roundedBorder)
                 .onChange(of: query) { _, q in
                     task?.cancel()
-                    let store = state.store, mods = state.modules
+                    let store = state.store
                     task = Task {
                         try? await Task.sleep(nanoseconds: 250_000_000)
                         if Task.isCancelled { return }
-                        let r = await Task.detached { LibrarySearch.search(q, store: store, modules: mods) }.value
+                        let r = await Task.detached { LibrarySearch.search(q, store: store) }.value
                         if !Task.isCancelled { hits = r }
                     }
                 }
             List(hits) { h in
                 Button {
                     state.selection = [h.paperID]
-                    state.open(h.paperID, tab: ["title"].contains(h.place) ? nil : h.place)
+                    state.open(h.paperID, tab: h.place == "notes" ? "notes" : h.place == "chat" ? (h.label == "笔记对话" ? "notes" : h.label == "关联对话" ? "links" : "read") : nil)
                     state.sheet = nil
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -235,7 +235,7 @@ struct EditMetaSheet: View {
 
 struct JobsPopover: View {
     @EnvironmentObject var state: AppState
-    static let kind = ["batch": "批量", "pipeline": "一键带读", "module": "模块", "fetch": "获取全文", "chat": "问答", "dig": "逐点深挖", "find": "找论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
+    static let kind = ["batch": "批量", "digest": "论文档案", "followup": "追问建议", "fetch": "获取全文", "chat": "回答", "find": "找论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -395,7 +395,6 @@ struct DiscoverSheet: View {
                 Spacer()
                 Button("导出简报") { exportDigest() }.disabled(shown.isEmpty)
                 Button("加入资料库（\(picked.count)）") { add(false) }.disabled(picked.isEmpty)
-                Button("加入并速读") { add(true) }.disabled(picked.isEmpty)
             }
         }
         .onAppear { source = state.discoverSource; items = state.engine.loadFeed(key); plan = state.engine.loadPlan(key) }

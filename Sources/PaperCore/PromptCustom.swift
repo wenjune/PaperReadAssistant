@@ -63,9 +63,7 @@ public struct PromptCustom: Codable, Equatable, Sendable {
     public struct LegacySection: Codable, Equatable, Sendable { public var title: String; public var ask: String }
 
     /// 可以修改的辅助提示词
-    public static let toolFiles: [(file: String, name: String, hint: String)] = [
-        ("_chat.md", "追问", "下方问答框里的回答"), ("_dig.md", "逐点深挖", "分析里每条后面 ⊕ 的展开"), ("_figure.md", "图表讲解", "在原文上框选图、表、公式后的讲解"),
-        ("_annot.md", "批注总结", "单条批注的 AI 总结"), ("_annot_all.md", "整理全部批注", "把所有批注整理进笔记")]
+    public static let toolFiles: [(file: String, name: String, hint: String)] = []
 
     /// 补充要求接在提示词后面的写法
     public static func block(_ items: [String]) -> String {
@@ -92,10 +90,7 @@ extension PromptLibrary {
     }
 
     /// 可以修改的项，按分组排好
-    public func editableItems() -> [PromptItem] {
-        modules().map { PromptItem(id: "m:" + $0.id, name: $0.title, group: "带读步骤", hint: $0.desc) }
-            + PromptCustom.toolFiles.map { PromptItem(id: $0.file, name: $0.name, group: "问答与工具", hint: $0.hint) }
-    }
+    public func editableItems() -> [PromptItem] { [] }
 
     // MARK: 阅读边界
 
@@ -163,14 +158,7 @@ extension PromptLibrary {
     }
 
     /// 某一项的默认提示词
-    public func defaultText(_ id: String) -> String {
-        if id.hasPrefix("m:") {
-            guard let m = modules().first(where: { $0.id == String(id.dropFirst(2)) }) else { return "" }
-            return m.body
-        }
-        if id.hasPrefix("p:") { return Purpose.get(String(id.dropFirst(2))).style }
-        return text(id)
-    }
+    public func defaultText(_ id: String) -> String { text(id) }
 
     /// 某一项的当前提示词：改过就用改过的，否则就是默认的
     public func currentText(_ id: String) -> String { custom().edits[id]?.text ?? defaultText(id) }
@@ -204,42 +192,30 @@ extension PromptLibrary {
     public func mergeAdds() {
         var c = custom()
         guard !c.adds.isEmpty else { return }
-        if let all = c.adds["all"]?.trimmingCharacters(in: .whitespacesAndNewlines), !all.isEmpty {
-            let r = rules(), d = defaultRules()
-            let extra = PromptLibrary.lines(all).filter { !r.yes.contains($0) }
-            if !extra.isEmpty { c.rules = PromptRules(yes: r.yes + extra, no: r.no, baseYes: d.yes, baseNo: d.no) }
-        }
-        for (id, add) in c.adds where id != "all" && !id.hasPrefix("p:") {
-            let t = add.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !t.isEmpty else { continue }
-            let d = defaultText(id)
-            guard !d.isEmpty else { continue }
-            let cur = c.edits[id]?.text ?? d
-            c.edits[id] = PromptEdit(text: cur + "\n\n研究者的要求：\n" + t, base: c.edits[id]?.base ?? PromptCustom.fingerprint(d), updated: Date().timeIntervalSince1970)
-        }
+        let extra = c.adds.values.flatMap { PromptLibrary.lines($0) }
         c.adds = [:]
+        saveCustomFile(c)
+        addRuleLines(extra)
+    }
+
+    /// 把几条要求加进阅读边界的"要这样写"（已有的不重复）
+    public func addRuleLines(_ lines: [String]) {
+        let r = rules(), d = defaultRules()
+        let extra = lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty && !r.yes.contains($0) }
+        guard !extra.isEmpty else { return }
+        var c = custom()
+        c.rules = PromptRules(yes: r.yes + extra, no: r.no, baseYes: d.yes, baseNo: d.no)
         saveCustomFile(c)
     }
 
-    /// 0.4.0 的补充要求合并成当前提示词（默认提示词后面接上补充的内容），之后就和别的修改一样
+    /// 0.4.0 的补充要求：并进阅读边界
     public func migrateAdditions() {
         var c = custom()
         guard c.global != nil || c.modules != nil || c.sections != nil || c.purposes != nil || c.tools != nil else { return }
-        let g = (c.global ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        func put(_ id: String, _ extra: [String]) {
-            let add = (extra + [g]).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-            guard !add.isEmpty, c.edits[id] == nil else { return }
-            let d = defaultText(id)
-            c.edits[id] = PromptEdit(text: d + "\n\n" + add.joined(separator: "\n"), base: PromptCustom.fingerprint(d), updated: Date().timeIntervalSince1970)
-        }
-        for m in modules() {
-            let secs = (c.sections?[m.id] ?? []).filter { !$0.title.isEmpty }.map { "## \($0.title)\n\($0.ask)" }
-            put("m:" + m.id, secs + [c.modules?[m.id] ?? ""])
-        }
-        for p in Purpose.all { put("p:" + p.id, [c.purposes?[p.id] ?? ""]) }
-        for t in PromptCustom.toolFiles { put(t.file, [c.tools?[t.file] ?? ""]) }
+        let lines = PromptLibrary.lines(c.global ?? "")
         c.global = nil; c.modules = nil; c.sections = nil; c.purposes = nil; c.tools = nil
         saveCustomFile(c)
+        addRuleLines(lines)
     }
 
     /// 更早的版本是整份覆盖自带的提示词文件。第一次运行新版本时移到 prompts/旧版改动/ 保存起来，不再生效

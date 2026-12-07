@@ -77,10 +77,14 @@ public struct LLMMessage: Sendable {
     public var role: String
     public var text: String
     public var images: [Data]
-    public init(role: String, text: String, images: [Data] = []) {
+    /// 缓存断点：这条消息（含）之前的内容在多次调用间保持不变，Anthropic 协议据此加 cache_control。
+    /// OpenAI 兼容的服务商（DeepSeek、OpenAI 等）对相同的开头自动缓存，不需要标记
+    public var cache: Bool
+    public init(role: String, text: String, images: [Data] = [], cache: Bool = false) {
         self.role = role
         self.text = text
         self.images = images
+        self.cache = cache
     }
 }
 
@@ -261,13 +265,16 @@ public final class LLMClient: @unchecked Sendable {
         var maxTokens: Int?
         var tokField = "max_tokens"
         var effort: String?
+        /// 发 cache_control（不被接受时去掉重试）
+        var cacheMarks = false
     }
 
     /// 流式调用。自动处理：参数不被接受时去掉重试（max_tokens / temperature / 思考强度），限流和网络错误时退避重试。
     public func stream(_ r: LLMRequest, onEvent: @escaping @Sendable (LLMEvent) -> Void = { _ in }) async throws -> LLMResult {
         guard !LLMClient.trimSlash(r.provider.baseURL).isEmpty else { throw LLMError.config("未配置模型服务商（请在设置中配置）") }
         guard !r.model.isEmpty else { throw LLMError.config("未指定模型名称（请在设置中填写）") }
-        var opts = Opts(temperature: r.temperature, maxTokens: r.maxTokens, effort: (r.effort ?? "").isEmpty ? nil : r.effort)
+        var opts = Opts(temperature: r.temperature, maxTokens: r.maxTokens, effort: (r.effort ?? "").isEmpty ? nil : r.effort,
+                        cacheMarks: r.messages.contains { $0.cache })
         let waits: [Double] = [3, 8, 20, 40]
         var attempt = 0
         while true {
@@ -284,6 +291,7 @@ public final class LLMClient: @unchecked Sendable {
                 let low = msg.lowercased()
                 if code == 400, r.autoAdjust {
                     if low.contains("max_completion_tokens"), opts.tokField == "max_tokens" { opts.tokField = "max_completion_tokens"; continue }
+                    if opts.cacheMarks, low.contains("cache") { opts.cacheMarks = false; continue }
                     if opts.effort != nil, low.contains("effort") || low.contains("output_config") || low.contains("reasoning") { opts.effort = nil; continue }
                     if low.contains("temperature"), opts.temperature != nil { opts.temperature = nil; continue }
                     if low.contains("max_tokens") || low.contains("max_completion_tokens"), opts.maxTokens != nil, r.provider.kind != "anthropic" { opts.maxTokens = nil; continue }
@@ -358,6 +366,10 @@ public final class LLMClient: @unchecked Sendable {
             if let u = obj["usage"] as? [String: Any] {
                 usage = Usage(input: (u["prompt_tokens"] as? Int) ?? (u["input_tokens"] as? Int) ?? 0,
                               output: (u["completion_tokens"] as? Int) ?? (u["output_tokens"] as? Int) ?? 0)
+                // 命中缓存的输入：DeepSeek 是 prompt_cache_hit_tokens，OpenAI 是 prompt_tokens_details.cached_tokens
+                let hit = (u["prompt_cache_hit_tokens"] as? Int) ?? ((u["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int)
+                    ?? (u["cache_read_input_tokens"] as? Int) ?? 0
+                usage.cached = hit > 0 ? hit : nil
             }
             for ch in obj["choices"] as? [[String: Any]] ?? [] {
                 if (ch["finish_reason"] as? String) == "length" { cut = true }
@@ -381,16 +393,22 @@ public final class LLMClient: @unchecked Sendable {
 
     func anthropic(_ r: LLMRequest, _ o: Opts, _ cb: @escaping @Sendable (LLMEvent) -> Void) async throws -> LLMResult {
         let system = r.messages.filter { $0.role == "system" }.map(\.text).joined(separator: "\n\n")
+        let mark: [String: Any] = ["type": "ephemeral"]
         let msgs: [[String: Any]] = r.messages.filter { $0.role != "system" }.map { m in
-            if m.images.isEmpty { return ["role": m.role, "content": m.text] }
+            if m.images.isEmpty, !(o.cacheMarks && m.cache) { return ["role": m.role, "content": m.text] }
             var parts: [[String: Any]] = m.images.map {
                 ["type": "image", "source": ["type": "base64", "media_type": Self.mime($0), "data": $0.base64EncodedString()]]
             }
-            parts.append(["type": "text", "text": m.text])
+            var t: [String: Any] = ["type": "text", "text": m.text]
+            if o.cacheMarks, m.cache { t["cache_control"] = mark }
+            parts.append(t)
             return ["role": m.role, "content": parts]
         }
         var body: [String: Any] = ["model": r.model, "messages": msgs, "stream": true, "max_tokens": o.maxTokens ?? 8192]
-        if !system.isEmpty { body["system"] = system }
+        if !system.isEmpty {
+            let cacheSystem = o.cacheMarks && r.messages.contains { $0.role == "system" && $0.cache }
+            body["system"] = cacheSystem ? [["type": "text", "text": system, "cache_control": mark]] as [[String: Any]] : system as Any
+        }
         if let t = o.temperature { body["temperature"] = t }
         if let e = o.effort { body["output_config"] = ["effort": e] }
         let req = try request(Self.anthropicURL(r.provider.baseURL, "/messages"), r.provider, r.apiKey, body: body)
@@ -403,11 +421,16 @@ public final class LLMClient: @unchecked Sendable {
             case "error":
                 throw LLMError.http(200, ((obj["error"] as? [String: Any])?["message"] as? String) ?? data)
             case "message_start":
-                if let u = (obj["message"] as? [String: Any])?["usage"] as? [String: Any] { usage.input = (u["input_tokens"] as? Int) ?? usage.input }
+                if let u = (obj["message"] as? [String: Any])?["usage"] as? [String: Any] {
+                    // Anthropic 的 input_tokens 不含缓存部分：读缓存和写缓存的都加回来，命中的记为 cached
+                    let read = (u["cache_read_input_tokens"] as? Int) ?? 0, write = (u["cache_creation_input_tokens"] as? Int) ?? 0
+                    usage.input = ((u["input_tokens"] as? Int) ?? usage.input) + read + write
+                    if read > 0 { usage.cached = read }
+                }
             case "message_delta":
                 if let u = obj["usage"] as? [String: Any] {
                     usage.output = (u["output_tokens"] as? Int) ?? usage.output
-                    if let i = u["input_tokens"] as? Int, i > 0 { usage.input = i }
+                    if let i = u["input_tokens"] as? Int, i > 0, usage.input == 0 { usage.input = i }
                 }
                 if ((obj["delta"] as? [String: Any])?["stop_reason"] as? String) == "max_tokens" { cut = true }
             case "content_block_delta":

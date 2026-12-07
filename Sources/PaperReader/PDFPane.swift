@@ -552,7 +552,7 @@ pdfView(pid, d, translated: viewMode == 1 && hasTranslated(pid))
     func handle(_ key: String, _ text: String, _ page: Int) {
         switch key {
         case "ask": state.ask(text)
-        case "explain": state.quote = text; state.sendChat("用通俗的话解释这段内容（原文第 \(page) 页），并说明它在论文里的作用。")
+        case "explain": state.quote = text; if state.tab != "read" { state.setTab("read") }; state.send("用通俗的话解释这段内容（原文第 \(page) 页），并说明它在论文里的作用。")
         case "translate": if let pid = state.currentID { state.engine.translateSnippet(pid, text: text, page: page) { t in if let t { state.show("译文：" + String(t.prefix(80))) } } }
         case "excerpt": state.excerpt(text, page: page)
         default: break
@@ -624,8 +624,10 @@ struct NotesDrawer: View {
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Text("选中文字后右键标注").font(.caption).foregroundStyle(.tertiary)
                 Spacer()
-                if state.engine.activeRun(pid, "notes-all") != nil { ProgressView().controlSize(.small) }
-                Button("AI 整理全部批注到笔记") { state.engine.summarizeAllNotes(pid) }.controlSize(.small).disabled(notes.isEmpty || state.engine.activeRun(pid, "notes-all") != nil)
+                Button("把批注整理进笔记…") {
+                    state.setTab("notes")
+                    state.send("把我的批注按主题整理成读书笔记，并和现有笔记合在一起。", thread: state.engine.thread(pid, kind: "notes").id, display: "把批注整理进笔记")
+                }.controlSize(.small).disabled(notes.isEmpty).help("在笔记的对话里整理，结果先给你看，由你决定替换、加入还是放弃")
             }.padding(.horizontal, 10).padding(.vertical, 6)
             if mode == 1 {
                 let items = state.detail?.translations ?? []

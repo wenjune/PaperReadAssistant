@@ -142,9 +142,7 @@ extension Engine {
     public func activity(_ pid: String) -> String? {
         if organizing.contains(pid) { return "正在执行 AI 分类" }
         let mine = runs.filter { $0.isActive && $0.paperID == pid }
-        if mine.contains(where: { $0.kind == "explain" }) { return "正在解释" }
-        if let m = mine.first(where: { $0.moduleID != nil }) { return "正在执行" + (modules().first { $0.id == m.moduleID }?.title ?? "带读") }
-        guard let r = mine.first else { return nil }
+        guard let r = mine.first(where: { $0.kind != "followup" }) else { return nil }
         switch r.kind {
         case "fetch", "local": return "正在获取全文"
         case "restore": return "正在取回 PDF"
@@ -154,10 +152,10 @@ extension Engine {
         case "attach": return "正在识别拖入的 PDF"
         case "note": return "正在总结批注"
         case "links": return "正在整理关联"
-        case "mindmap": return "正在生成思维导图"
-        case "tidy": return "正在整理笔记"
-        case "pipeline", "batch": return store.hasText(pid) ? "正在带读" : "正在获取全文"
-        case "questions", "suggest": return nil
+        case "chat": return "正在回答"
+        case "digest": return "正在生成论文档案"
+        case "persona": return "正在确定阅读身份"
+        case "batch": return "正在获取全文"
         default: return "正在" + r.title
         }
     }

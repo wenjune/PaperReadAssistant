@@ -10,6 +10,7 @@ final class MockLLM: URLProtocol {
     nonisolated(unsafe) static var repairFix = false
     nonisolated(unsafe) static var personaFail = false
     nonisolated(unsafe) static var tidyShort = false
+    nonisolated(unsafe) static var longMemory = false
     nonisolated(unsafe) static var hardQuota = false
     nonisolated(unsafe) static var noIssues = false
     private static let lock = NSLock()
@@ -193,6 +194,15 @@ final class MockLLM: URLProtocol {
         if sys0.contains("像给聪明的外行同事解释；能用例子或类比就用") && sys0.contains("任务：") {
             text = sys0.contains("任务：说明") ? "它用在编码器的每一层【P3 \"The encoder is composed of a stack\"】。" : sys0.contains("任务：用一段话介绍论文") ? "这篇论文提出了注意力对齐。" : "自注意力就是让每个词都去看其他词。"
         }
+        if sys0.contains("为这篇论文写一份\"论文档案\"") || sys0.contains("论文档案\"。之后研究者") {
+            text = "## 一段话总结\n只用注意力机制做序列转换，训练更快、翻译更好；长序列代价高。\n\n## 章节\n- P1–2 引言：为什么不用循环网络\n- P3–5 模型：编码器和解码器\n\n## 图表\n- 图1（P3）：模型结构\n\n## 关键术语\n- 自注意力（self-attention）：每个词看所有词"
+        }
+        if sys0.contains("根据研究者和 AI 刚才的一轮问答") { text = #"{"log": "问核心方法；答只用注意力", "next": ["位置编码为什么用正弦？", "多头注意力有什么用？"]}"# }
+        if sys0.contains("把下面一段较早的对话压缩成摘要") { text = "- 研究者问过核心方法，结论是只用注意力【P2】" }
+        if sys0.contains("更新一份\"阅读记忆\"") || sys0.contains("阅读记忆\"：记下") { text = MockLLM.longMemory ? String(repeating: "- 很长的一条偏好说明，写了很多很多内容。\n", count: 20) : "- 先讲直觉再讲公式\n- 关心方法的适用边界\n- 熟悉三维重建，不熟悉传播学" }
+        if user.contains("<本次任务>"), user.contains("<当前笔记>"), user.contains("整理") {
+            text = "整理好了：按主题分了两节。\n<新笔记>\n## 方法\n- 位置编码很关键【P6】\n\n## 疑问\n- 为什么用正弦\n</新笔记>"
+        }
         if sys0.contains("帮研究者整理论文资料库") {
             let ids = Rx(#"<论文 id="([^"]+)">"#).all(user).compactMap { m in Range(m.range(at: 1), in: user).map { String(user[$0]) } }
             let ps = ids.map { ["id": $0, "folder": "序列建模", "new": !user.contains("- 序列建模"), "reason": "都在做序列建模"] as [String: Any] }
@@ -230,7 +240,7 @@ final class MockLLM: URLProtocol {
         func enc(_ obj: Any) -> String { String(data: try! JSONSerialization.data(withJSONObject: obj), encoding: .utf8)! }
         var out: [String] = []
         if path.hasSuffix("/messages") {
-            out.append("event: message_start\ndata: \(enc(["type": "message_start", "message": ["usage": ["input_tokens": 1000]]]))\n\n")
+            out.append("event: message_start\ndata: \(enc(["type": "message_start", "message": ["usage": ["input_tokens": model == "cache-model" ? 100 : 1000, "cache_read_input_tokens": model == "cache-model" ? 900 : 0]]]))\n\n")
             out.append("event: content_block_delta\ndata: \(enc(["type": "content_block_delta", "delta": ["type": "thinking_delta", "thinking": "思考中"]]))\n\n")
             for c in chunks { out.append("event: content_block_delta\ndata: \(enc(["type": "content_block_delta", "delta": ["type": "text_delta", "text": c]]))\n\n") }
             out.append("event: message_delta\ndata: \(enc(["type": "message_delta", "delta": ["stop_reason": model == "cut-model" ? "max_tokens" : "end_turn"], "usage": ["output_tokens": 200]]))\n\n")
@@ -238,7 +248,7 @@ final class MockLLM: URLProtocol {
         } else {
             out.append("data: \(enc(["choices": [["delta": ["reasoning_content": "推理"]]]]))\n\n")
             for c in chunks { out.append("data: \(enc(["choices": [["delta": ["content": c]]]]))\n\n") }
-            out.append("data: \(enc(["choices": [["delta": [:] as [String: Any], "finish_reason": model == "cut-model" ? "length" : "stop"]], "usage": ["prompt_tokens": 1000, "completion_tokens": 200]]))\n\n")
+            out.append("data: \(enc(["choices": [["delta": [:] as [String: Any], "finish_reason": model == "cut-model" ? "length" : "stop"]], "usage": ["prompt_tokens": 1000, "completion_tokens": 200, "prompt_cache_hit_tokens": model == "cache-model" ? 900 : 0]]))\n\n")
             out.append("data: [DONE]\n\n")
         }
         respond(200, "text/event-stream", out)

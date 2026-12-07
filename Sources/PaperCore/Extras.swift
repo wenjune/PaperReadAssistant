@@ -14,11 +14,10 @@ public struct SearchHit: Identifiable, Hashable {
 
 public enum LibrarySearch {
     /// 直接扫描磁盘上的文件，不在内存里常驻索引。几百篇论文的规模下足够快。
-    public static func search(_ query: String, store: Store, modules: [ModuleDef], limit: Int = 200) -> [SearchHit] {
+    public static func search(_ query: String, store: Store, limit: Int = 200) -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespaces)
         guard q.count >= 2 else { return [] }
         let lib = store.library()
-        let names = Dictionary(uniqueKeysWithValues: modules.map { ($0.id, $0.title) })
         var hits: [SearchHit] = []
 
         func snippet(_ text: String, _ r: Range<String.Index>) -> String {
@@ -40,15 +39,10 @@ public enum LibrarySearch {
             if hits.count >= limit { break }
             let meta = [m.title, m.tags.joined(separator: " "), m.note].joined(separator: " · ")
             scan(pid, m.title, "title", "标题与标签", meta, max: 1)
-            let dir = store.paperDir(pid)
-            for mid in store.doneModules(pid).sorted() {
-                if let t = try? String(contentsOf: dir.appendingPathComponent("analysis/\(mid).md"), encoding: .utf8) {
-                    scan(pid, m.title, mid, names[mid] ?? mid, t)
-                }
-            }
+            scan(pid, m.title, "summary", "一段话总结", store.readString(pid, "summary.txt"), max: 1)
             scan(pid, m.title, "notes", "笔记", store.readString(pid, "notes.md"))
-            scan(pid, m.title, "reviews", "真实审稿", store.readString(pid, "reviews.md"), max: 2)
-            for c in store.chat(pid) { scan(pid, m.title, "chat", "问答", c.content, max: 1) }
+            for a in store.annotations(pid) where !a.note.isEmpty { scan(pid, m.title, "notes", "批注", a.note, max: 1) }
+            for t in store.threads(pid) { for c in t.messages { scan(pid, m.title, "chat", t.kind == "notes" ? "笔记对话" : t.kind == "links" ? "关联对话" : t.title, c.content, max: 1) } }
         }
         return Array(hits.prefix(limit))
     }
@@ -96,33 +90,15 @@ public enum Migration {
                 if fm.fileExists(atPath: a.path), !fm.fileExists(atPath: b.path) { try? fm.copyItem(at: a, to: b) }
             }
             if fm.fileExists(atPath: dst.appendingPathComponent("paper.pdf").path), !store.hasText(m.id) { rep.needsText.append(m.id) }
-            for f in (try? fm.contentsOfDirectory(atPath: src.appendingPathComponent("analysis").path)) ?? [] where f.hasSuffix(".md") {
-                let mid = String(f.dropLast(3))
-                guard store.moduleResult(m.id, mid) == nil,
-                      let text = try? String(contentsOf: src.appendingPathComponent("analysis/\(f)"), encoding: .utf8) else { continue }
-                var meta = ModuleMeta()
-                if let jd = try? Data(contentsOf: src.appendingPathComponent("analysis/\(mid).json")),
-                   let j = try? JSONSerialization.jsonObject(with: jd) as? [String: Any] {
-                    meta.model = j["model"] as? String ?? ""
-                    meta.provider = j["provider"] as? String ?? ""
-                    meta.role = j["role"] as? String ?? ""
-                    meta.time = j["time"] as? Double ?? 0
-                    meta.seconds = j["seconds"] as? Double ?? 0
-                    if let u = j["usage"] as? [String: Any] { meta.usage = Usage(input: u["input"] as? Int ?? 0, output: u["output"] as? Int ?? 0) }
-                    meta.truncated = j["truncated"] as? Bool ?? false
-                    meta.charsIn = j["chars_in"] as? Int ?? 0
-                    meta.think = j["think"] as? String ?? ""
-                }
-                store.saveModule(m.id, mid, text: text, meta: meta)
-                rep.analyses += 1
-            }
             if store.chat(m.id).isEmpty, let cd = try? Data(contentsOf: src.appendingPathComponent("chat.json")),
                let arr = try? JSONSerialization.jsonObject(with: cd) as? [[String: Any]] {
-                store.saveChat(m.id, arr.map { c in
+                var t = ChatThread(id: "t_1", kind: "read", title: "对话 1")
+                t.messages = arr.map { c in
                     var msg = ChatMsg(role: c["role"] as? String ?? "user", content: c["content"] as? String ?? "", model: c["model"] as? String)
                     msg.time = c["ts"] as? Double ?? msg.time
                     return msg
-                })
+                }
+                store.saveThreads(m.id, [t])
             }
             if let pd = try? Data(contentsOf: src.appendingPathComponent("progress.json")),
                let pj = try? JSONSerialization.jsonObject(with: pd) as? [String: Any], store.progress(m.id).read.isEmpty {

@@ -8,8 +8,8 @@ import UserNotifications
 struct PaperRow: Identifiable, Equatable {
     var meta: PaperMeta
     var hasText = false
-    var done = 0
-    var total = 0
+    /// 已经问过问题（在读）
+    var reading = false
     var finished = false
     var busy = false
     var summary = ""
@@ -28,11 +28,10 @@ struct PaperRow: Identifiable, Equatable {
         if finished { return "finished" }
         if inCloud { return "cloud" }
         if !hasText { return "notext" }
-        if done == 0 { return "ready" }
-        return done >= total ? "done" : "partial"
+        return reading ? "partial" : "ready"
     }
 
-    static let stateText = ["cloud": "在云端", "run": "处理中", "finished": "已读完", "notext": "缺全文", "ready": "待带读", "partial": "带读中", "done": "已生成"]
+    static let stateText = ["cloud": "在云端", "run": "处理中", "finished": "读完", "notext": "缺全文", "ready": "未读", "partial": "在读"]
 }
 
 struct PaperDetail {
@@ -43,24 +42,20 @@ struct PaperDetail {
     var hasText = false
     var source = ""
     var sourceTime: Double?
-    var results: [String: ModuleResult] = [:]
-    var stale = Set<String>()
-    var olderSource = Set<String>()
     var progress = Progress()
     var notes = ""
-    var chat: [ChatMsg] = []
+    /// 这篇论文的所有对话（阅读对话、笔记对话、关联对话）
+    var threads: [ChatThread] = []
+    /// 论文档案
+    var digest = ""
     /// 这篇论文的阅读身份（见 PaperCore/Persona.swift）
     var persona = ""
     /// PDF 批注
     var notesList: [PDFNote] = []
     /// 翻译笔记
     var translations: [TransNote] = []
-    /// 思维导图（Markdown 大纲）
-    var mindmap = ""
-    /// 速读第一节的总结
+    /// 一段话总结（论文档案的一部分）
     var summary = ""
-    /// 按这篇论文和阅读关注点生成的快捷问题
-    var questions: [String] = []
     var pdfState = "none"
     var usage = Usage()
 }
@@ -78,11 +73,13 @@ final class AppState: ObservableObject {
 
     @Published var config: AppConfig { didSet { guard config != oldValue else { return }; store.saveConfig(config); engine.config = config } }
     @Published var rows: [PaperRow] = []
-    @Published var modules: [ModuleDef] = []
     @Published var selection = Set<String>()
     @Published var currentID: String?
     @Published var detail: PaperDetail?
-    @Published var tab = "brief"
+    /// read（论文阅读）/ links（关联）/ notes（笔记）
+    @Published var tab = "read"
+    /// 正在看的阅读对话
+    @Published var currentThread = ""
     @Published var showPDF = true
     @Published var citeTarget: CiteTarget?
     @Published var search = ""
@@ -110,7 +107,10 @@ final class AppState: ObservableObject {
     @Published var discoverSource = "find"
     /// 底部问答栏。问答只在这里进行，不会切走或改动上面的分析
     @Published var chatOpen = UserDefaults.standard.object(forKey: "chatOpen") as? Bool ?? true { didSet { UserDefaults.standard.set(chatOpen, forKey: "chatOpen") } }
-    @Published var chatDraft = ""
+    /// 各个对话框里还没发出去的文字（键是对话 id）
+    @Published var drafts: [String: String] = [:]
+    /// 正在回答的问题（键是对话 id），回答完成后清掉
+    @Published var pending: [String: String] = [:]
     @Published var chatFocus = 0
     /// 已经发出、还没有回答完的问题（回答完才写进记录）
     @Published var pendingQuestion = ""
@@ -121,8 +121,9 @@ final class AppState: ObservableObject {
     private var noteTimer: Timer?
     private var unsavedNote: (paper: String, text: String)?
     private var toastTimer: Timer?
+    private var memoryTimer: Timer?
 
-    static let extraTabs = [("links", "关联"), ("notes", "笔记")]
+    static let tabs = [("read", "论文阅读"), ("links", "关联"), ("notes", "笔记")]
 
     init(store: Store = .shared, secrets: SecretStore = FileSecrets()) {
         // 更新后第一次启动：先备份设置、论文列表和 API Key，再做任何配置升级
@@ -131,14 +132,22 @@ final class AppState: ObservableObject {
         PromptLibrary(store: store).retireOverrides()
         PromptLibrary(store: store).migrateAdditions()
         PromptLibrary(store: store).mergeAdds()
-        // 给仍使用旧版分析的资料库归档历史带读稿。
-        let cleaned = store.root.appendingPathComponent(".archived-retired-v3")
+        // 论文阅读改成对话：清掉以前生成的速读、精读和思维导图（每个资料库一次）
+        let cleaned = store.root.appendingPathComponent(".cleaned-reading-v14")
         if !FileManager.default.fileExists(atPath: cleaned.path) { store.cleanRetiredAnalyses(); try? Data().write(to: cleaned) }
         self.store = store
         self.secrets = secrets
         engine = Engine(store: store, secrets: secrets)
         config = engine.config
-        modules = engine.modules()
+        // 0.8.3 阅读记忆里研究者明确写的要求：转进阅读边界
+        if !config.readingMemories.isEmpty {
+            let lines = config.readingMemories.values.flatMap { PromptLibrary.lines($0.instructions) }
+            if !lines.isEmpty { engine.prompts.addRuleLines(lines) }
+            config.readingMemories = [:]
+        }
+        // 阅读记忆每天自动更新一次：启动一会儿后检查，之后每小时检查
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in self?.checkMemory() }
+        memoryTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in Task { @MainActor in self?.checkMemory() } }
         watchMemory()
         Task { await refreshCaps() }
         startUpdateChecks()
@@ -184,11 +193,7 @@ final class AppState: ObservableObject {
         var r = PaperRow(meta: m)
         r.inCloud = (cloud ?? engine.syncState().cloud).contains(m.id)
         r.hasText = store.hasText(m.id)
-        let done = store.doneModules(m.id)
-        let inMode = Set(config.mode(config.defaultMode).modules)
-        let want = modules.filter { inMode.contains($0.id) }
-        r.total = want.count
-        r.done = want.filter { done.contains($0.id) }.count
+        r.reading = store.threads(m.id).contains { $0.kind == "read" && !$0.messages.isEmpty }
         r.finished = store.progress(m.id).finished
         r.activity = engine.activity(m.id) ?? ""
         r.busy = engine.isBusy(m.id) || !r.activity.isEmpty
@@ -269,14 +274,14 @@ final class AppState: ObservableObject {
             citeTarget = nil
             UserDefaults.standard.set(pid, forKey: "lastPaper")
             engine.touch(pid)
-            let mods = engine.modules()
-            if mods != modules { modules = mods }
+            let threads = engine.readThreads(pid)
+            let saved = UserDefaults.standard.string(forKey: "thread:\(pid)")
+            currentThread = threads.contains { $0.id == saved } ? saved! : threads.last?.id ?? ""
         }
         reloadDetail()
-        if let tab { self.tab = tab } else if let d = detail {
-            let saved = UserDefaults.standard.string(forKey: "tab:\(pid)").flatMap { t in t == "links" || t == "notes" || modules.contains { $0.id == t } ? t : nil }
-            self.tab = saved ?? modules.first { !d.progress.read.contains($0.id) }?.id ?? modules.first?.id ?? "brief"
-        }
+        let saved = UserDefaults.standard.string(forKey: "tab:\(pid)")
+        self.tab = tab ?? (AppState.tabs.contains { $0.0 == saved } ? saved! : "read")
+        engine.ensureDigest(pid)
         if showPDF, !store.hasPDF(pid) { ensurePDFForViewing() }
     }
 
@@ -291,26 +296,19 @@ final class AppState: ObservableObject {
             d.source = t.source
             d.sourceTime = t.time
         }
-        for m in modules { if let r = store.moduleResult(pid, m.id) { d.results[m.id] = r } }
-        for m in modules {
-            guard let r = d.results[m.id] else { continue }
-            if let time = d.sourceTime, r.meta.isFromOlderVersion(than: time) { d.olderSource.insert(m.id) }
-            let depTimes = m.deps.compactMap { d.results[$0]?.meta.time }
-            if let newest = depTimes.max(), newest > r.meta.time + 1 { d.stale.insert(m.id) }
-        }
         d.progress = store.progress(pid)
         d.notes = store.readString(pid, "notes.md")
-        d.chat = store.chat(pid)
+        d.threads = store.threads(pid)
+        d.digest = store.digest(pid)
         d.persona = engine.persona(pid)
         d.notesList = store.annotations(pid)
         d.translations = store.translations(pid)
-        d.mindmap = store.mindmap(pid)
-        d.questions = engine.paperQuestions(pid)
         d.summary = store.readString(pid, "summary.txt").trimmingCharacters(in: .whitespacesAndNewlines)
         d.pdfState = engine.pdfState(pid)
-        d.usage = d.results.values.reduce(Usage()) { Usage(input: $0.input + $1.meta.usage.input, output: $0.output + $1.meta.usage.output) }
+        d.usage = d.threads.flatMap(\.messages).compactMap(\.usage).reduce(Usage()) { Usage(input: $0.input + $1.input, output: $0.output + $1.output) }
         if detail?.sourceTime != d.sourceTime { pages = nil; citeTarget = nil }
         detail = d
+        if !d.threads.contains(where: { $0.id == currentThread && $0.kind == "read" }) { currentThread = d.threads.last { $0.kind == "read" }?.id ?? "" }
         if pages == nil, d.hasText { pages = engine.pages(for: pid) }
     }
 
@@ -322,30 +320,30 @@ final class AppState: ObservableObject {
 
     func runFinished(_ run: LiveRun) {
         syncBusy()
-        if run.status == .done, let pid = run.paperID, ["chat", "dig", "explain", "module"].contains(run.kind) {
-            let scope = engine.readingScope(pid)
-            if config.guideAuto, engine.shouldUpdateGuide(scope) { updateGuide(scope: scope, manual: false) }
-        }
-        if run.status == .error, run.kind != "module" || run.paperID == currentID { show(run.title + "失败：" + run.error) }
-        if run.kind == "chat", run.paperID == currentID {
+        if run.kind == "chat", let tid = run.moduleID {
             // 没答出来的问题放回输入框，不用重新打一遍
-            if run.status != .done, chatDraft.isEmpty { chatDraft = pendingQuestion.components(separatedBy: "\n\n").last ?? "" }
-            pendingQuestion = ""
+            if run.status != .done, (drafts[tid] ?? "").isEmpty, let q = pending[tid] { drafts[tid] = q.components(separatedBy: "\n\n").last ?? q }
+            pending[tid] = nil
         }
-        if ["pipeline", "batch"].contains(run.kind), run.status != .cancelled {
-            notify(run.status == .done ? "\(run.title)完成" : "\(run.title)没有全部完成",
-                   run.paperID.flatMap { store.meta($0)?.title } ?? run.error)
+        if run.status == .error, run.kind != "followup" { show(run.title + "失败：" + run.error) }
+        if run.kind == "batch", run.status != .cancelled {
+            notify(run.status == .done ? "\(run.title)完成" : "\(run.title)没有全部完成", run.error)
         }
-        if ["pipeline", "batch", "fetch"].contains(run.kind) {
+        if ["batch", "fetch"].contains(run.kind) {
             Task { await refreshStorage(enforce: true) }
             if config.isConfigured { engine.identifyVenues(); engine.organize(onlyNew: true) }   // 新导入的自动识别来源、建议文件夹
-            // 带读完成后，模型对内容最清楚：看一下现在的类别是否合适，不合适就给出建议
-            if config.isConfigured, run.kind == "pipeline", run.status == .done, let pid = run.paperID {
-                engine.organize([pid])
-                // 顺便整理这篇论文和其他工作、理论的关系（关系图和"推荐接着读"用）
-                if store.links(pid) == nil { engine.extractLinks(pid) }
-            }
         }
+        // 有了论文档案：模型对内容有了把握，看一下现在的类别是否合适，并整理这篇论文的关联
+        if run.kind == "digest", run.status == .done, let pid = run.paperID, config.isConfigured {
+            engine.organize([pid])
+            if store.links(pid) == nil { engine.extractLinks(pid) }
+        }
+    }
+
+    /// 阅读记忆：到了每天更新的时候就让 AI 更新一次
+    func checkMemory() {
+        guard ProcessInfo.processInfo.environment["PAPER_SNAPSHOT"] == nil, engine.memoryDue else { return }
+        updateMemory(manual: false)
     }
 
     func setTab(_ t: String) {
@@ -353,7 +351,7 @@ final class AppState: ObservableObject {
         if let pid = currentID { UserDefaults.standard.set(t, forKey: "tab:\(pid)") }
     }
 
-    var allTabs: [String] { modules.map(\.id) + AppState.extraTabs.map(\.0) }
+    var allTabs: [String] { AppState.tabs.map(\.0) }
 
     func stepTab(_ delta: Int) {
         guard let i = allTabs.firstIndex(of: tab) else { return }
@@ -398,18 +396,6 @@ final class AppState: ObservableObject {
 
     // MARK: 操作
 
-    func runPipeline(force: Bool = false, mode: String? = nil) {
-        guard let pid = currentID, needModel() else { return }
-        engine.runPipeline(pid, modeID: mode ?? config.defaultMode, force: force)
-        syncBusy()
-    }
-
-    func runModule(_ mid: String, role: String? = nil) {
-        guard let pid = currentID, needModel() else { return }
-        engine.runModule(pid, mid, roleOverride: role)
-        syncBusy()
-    }
-
     func fetchText() {
         guard let pid = currentID else { return }
         engine.fetchText(pid)
@@ -444,9 +430,9 @@ final class AppState: ObservableObject {
         if currentID == nil, let first = r.ids.first { selection = [first]; open(first) }
         // 清单里带了本地 PDF 路径（例如 Zotero 导出）的，直接读入
         for m in metas { if let f = m.localFile, !store.hasText(m.id), FileManager.default.fileExists(atPath: f) { importFile(URL(fileURLWithPath: f), into: m.id) } }
-        if run, needModel() { engine.runBatch(r.ids) } else if fetch {
+        if fetch || run {
             let need = r.ids.filter { !store.hasText($0) }
-            if !need.isEmpty { engine.runBatch(need, fetchOnly: true) }
+            if !need.isEmpty { engine.runBatch(need) }
         }
         // 粘贴的 arXiv 链接没有标题，后台查一下
         for m in metas where m.title.hasPrefix("http") {
@@ -474,10 +460,10 @@ final class AppState: ObservableObject {
         reloadRows()
     }
 
-    func markRead(_ mid: String, finish: Bool = false) {
+    /// 标记读完 / 取消
+    func setFinished(_ on: Bool) {
         guard let pid = currentID, var p = detail?.progress else { return }
-        if !p.read.contains(mid) { p.read.append(mid) }
-        if finish { p.finished = true }
+        p.finished = on
         store.saveProgress(pid, p)
         detail?.progress = p
         refreshRow(pid)
@@ -518,110 +504,113 @@ final class AppState: ObservableObject {
         show("已摘录到笔记")
     }
 
-    /// 针对一段选中的文字提问：把它作为引用放进问答栏，等研究者输入问题
+    /// 针对一段选中的文字提问：把它作为引用放进当前对话框，等研究者输入问题
     func ask(_ text: String) {
         quote = text
-        chatOpen = true
+        if tab != "read", tab != "notes", tab != "links" { setTab("read") }
         chatFocus += 1
     }
 
-    /// 选中一段带读内容，直接让 AI 解释
+    /// 选中一段文字，直接让 AI 解释（进当前标签的对话）
     func explainSelection(_ text: String) {
         quote = text
-        chatOpen = true
-        if !sendChat("用通俗的话解释这段内容：它在说什么、为什么这么说。") { chatFocus += 1 }
+        if !send("用通俗的话解释这段内容：它在说什么、为什么这么说。") { chatFocus += 1 }
     }
 
-    /// 正在看的带读部分的标题（不在带读模块上时为空）
-    var viewingModule: ModuleDef? { modules.first { $0.id == tab } }
+    /// 当前标签对应的对话 id
+    var activeThreadID: String? {
+        guard let pid = currentID else { return nil }
+        switch tab {
+        case "notes": return engine.thread(pid, kind: "notes").id
+        case "links": return engine.thread(pid, kind: "links").id
+        default: return currentThread.isEmpty ? engine.readThreads(pid).last?.id : currentThread
+        }
+    }
 
+    /// 在某个对话里发消息（不指定时用当前标签的对话）
     @discardableResult
-    func sendChat(_ message: String) -> Bool {
+    func send(_ message: String, thread: String? = nil, display: String? = nil) -> Bool {
         guard let pid = currentID, needModel() else { return false }
         guard detail?.hasText == true else { show("请先获取全文"); return false }
-        guard engine.activeRun(pid, "chat") == nil else { show("上一个问题还在回答"); return false }
-        engine.chat(pid, message: message, quote: quote, viewing: viewingModule?.title ?? "")
-        pendingQuestion = (quote.isEmpty ? "" : "> " + quote.prefix(200).replacingOccurrences(of: "\n", with: " ") + "\n\n") + message
+        guard let tid = thread ?? activeThreadID else { return false }
+        guard engine.activeRun(pid, "ask:\(tid)") == nil else { show("上一条还在回答"); return false }
+        engine.ask(pid, thread: tid, message: message, display: display, quote: quote)
+        pending[tid] = display ?? (quote.isEmpty ? message : "> " + quote.prefix(200).replacingOccurrences(of: "\n", with: " ") + "\n\n" + (message.isEmpty ? "请解释这段内容。" : message))
         quote = ""
-        chatOpen = true
         syncBusy()
         return true
     }
 
+    /// 框选图表提问：进当前的阅读对话
     func askRegion(image: Data, page: Int, question: String) {
         guard let pid = currentID, needModel() else { return }
-        engine.chat(pid, message: question, image: image, page: page)
-        pendingQuestion = question.isEmpty ? "请讲解第 \(page) 页框选的这块区域。" : question
-        chatOpen = true
+        if tab != "read" { setTab("read") }
+        guard let tid = activeThreadID else { return }
+        engine.ask(pid, thread: tid, message: question, image: image, page: page)
+        pending[tid] = question.isEmpty ? "请讲解第 \(page) 页框选的这块区域。" : question
         syncBusy()
     }
 
-    // MARK: 问答和分析之间的三个出口
-    // 问答只回答问题。要让上面的分析发生变化，必须由研究者明确选择下面的某一个动作。
-
-    /// 最近一轮问答
-    var lastExchange: (q: String, a: String)? {
-        guard let c = detail?.chat, c.count >= 2, c[c.count - 1].role == "assistant" else { return nil }
-        return (c[c.count - 2].content, c[c.count - 1].answerBody)
-    }
-
-    /// 把最近一条回答存进笔记
-    func saveAnswerToNotes() {
-        guard let pid = currentID, let x = lastExchange else { return }
-        flushNotes()
-        var notes = store.readString(pid, "notes.md")
-        if !notes.isEmpty, !notes.hasSuffix("\n") { notes += "\n" }
-        notes += "\n**问：**\(x.q.replacingOccurrences(of: "\n", with: " "))\n\n\(x.a)\n"
-        store.writeString(pid, "notes.md", notes)
-        detail?.notes = notes
-        show("已存入笔记")
-    }
-
-    /// 把最近一条回答补充到正在看的这一节分析的末尾（原有内容不动）
-    func pinAnswer() {
-        guard let pid = currentID, let m = viewingModule, let r = store.moduleResult(pid, m.id), let x = lastExchange else { return }
-        let head = "## 问答补充"
-        var text = r.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !text.contains("\n" + head) { text += "\n\n---\n\n" + head }
-        text += "\n\n**问：**\(x.q.replacingOccurrences(of: "\n", with: " "))\n\n\(x.a)"
-        store.saveModule(pid, m.id, text: text, meta: r.meta)
-        reloadDetail()
-        show("已补充到「\(m.title)」的末尾")
-    }
-
-    /// 按研究者的要求改写正在看的这一节。这是唯一会替换分析内容的入口，先确认
-    func reviseModule(_ instruction: String) -> Bool {
-        guard let pid = currentID, let m = viewingModule, needModel() else { return false }
-        guard detail?.hasText == true else { show("请先获取全文"); return false }
-        if detail?.results[m.id] != nil {
-            let a = NSAlert()
-            a.messageText = "按这个要求改写「\(m.title)」？"
-            a.informativeText = "现有的这一节会被新版本替换。只是想问个问题的话，直接按回车发送即可，不会改动分析。\n\n要求：\(instruction)"
-            a.addButton(withTitle: "改写"); a.addButton(withTitle: "取消")
-            if a.runModal() != .alertFirstButtonReturn { return false }
+    /// 对一条回答的操作：加入笔记、复制、重新回答、处理笔记草稿
+    func messageAction(_ action: String, thread tid: String, message mid: String) {
+        guard let pid = currentID, let t = detail?.threads.first(where: { $0.id == tid }), let i = t.messages.firstIndex(where: { $0.id == mid }) else { return }
+        let m = t.messages[i]
+        switch action {
+        case "note":
+            flushNotes()
+            let q = i > 0 && t.messages[i - 1].role == "user" ? t.messages[i - 1].content.replacingOccurrences(of: "\n", with: " ") : ""
+            engine.appendToNotes(pid, (q.isEmpty ? "" : "**问：**\(q.prefix(300))\n\n") + m.answerBody)
+            show("已加入笔记")
+        case "copy":
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(m.answerBody, forType: .string)
+            show("已复制")
+        case "again":
+            guard needModel() else { return }
+            engine.reanswer(pid, tid, mid)
+            syncBusy()
+        case "replace", "append", "discard":
+            flushNotes()
+            engine.resolveProposal(pid, tid, mid, action)
+            show(action == "replace" ? "笔记已替换，可以在笔记上方撤销" : action == "append" ? "已加入笔记" : "已放弃这份草稿")
+        default: break
         }
-        engine.runModule(pid, m.id, instruction: instruction)
-        syncBusy()
-        return true
     }
 
-    /// 逐点深挖：针对带读稿里的一条回原文查证，结果写在这一条下面
-    func dig(_ mid: String, _ shown: String) {
-        guard let pid = currentID, needModel() else { return }
-        guard engine.activeRun(pid, "dig") == nil else { show("上一条还在深挖，等它写完"); return }
-        engine.dig(pid, mid, shown: shown)
-        syncBusy()
+    func newThread() {
+        guard let pid = currentID else { return }
+        let t = engine.newThread(pid)
+        selectThread(t.id)
     }
 
-    func clearChat() {
-        guard let pid = currentID, let n = detail?.chat.count, n > 0 else { return }
+    func selectThread(_ tid: String) {
+        currentThread = tid
+        if let pid = currentID { UserDefaults.standard.set(tid, forKey: "thread:\(pid)") }
+        reloadDetail()
+    }
+
+    func deleteThread(_ tid: String) {
+        guard let pid = currentID, let t = detail?.threads.first(where: { $0.id == tid }) else { return }
+        if !t.messages.isEmpty {
+            let a = NSAlert()
+            a.messageText = "删除对话「\(t.title)」？"
+            a.informativeText = "共 \(t.messages.count / 2) 轮问答，删除后不能恢复。已经加入笔记的内容不受影响。"
+            a.addButton(withTitle: "删除"); a.addButton(withTitle: "取消")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        engine.deleteThread(pid, tid)
+        if currentThread == tid { currentThread = engine.readThreads(pid).last?.id ?? "" }
+        reloadDetail()
+    }
+
+    func clearThread(_ tid: String) {
+        guard let pid = currentID else { return }
         let a = NSAlert()
-        a.messageText = "清空这篇论文的问答记录？"
-        a.informativeText = "共 \(n / 2) 轮问答，清空后不能恢复。已经存入笔记或补充到分析里的内容不受影响。"
+        a.messageText = "清空这个对话的记录？"
+        a.informativeText = "清空后不能恢复。笔记本身和已经加入笔记的内容不受影响。"
         a.addButton(withTitle: "清空"); a.addButton(withTitle: "取消")
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        store.saveChat(pid, [])
-        reloadDetail()
+        engine.clearThread(pid, tid)
     }
 
     /// 一次打开几篇：都放进标签页，显示第一篇
@@ -637,27 +626,6 @@ final class AppState: ObservableObject {
             if let next = openTabs[safe: min(i, openTabs.count - 1)] { selection = [next]; open(next) } else { currentID = nil; detail = nil; selection = [] }
         }
     }
-
-    /// 选了一段文字准备追问时，AI 想的几个追问
-    @Published var suggestions: [String] = []
-
-    func refreshPaperQuestions() {
-        guard let pid = currentID, config.isConfigured else { return }
-        engine.makePaperQuestions(pid, focus: viewingModule?.title ?? "")
-    }
-
-    func refreshSuggestions() {
-        suggestions = []
-        guard let pid = currentID, !quote.isEmpty, config.isConfigured else { return }
-        let q = quote
-        let recent = (detail?.chat ?? []).filter { $0.role == "user" }.map(\.content)
-        engine.suggestQuestions(pid, quote: q, focus: viewingModule?.title ?? "", recent: recent) { [weak self] list in
-            if self?.quote == q { self?.suggestions = list }
-        }
-    }
-
-    /// 提示词定制保存后重新加载带读步骤（追加的小节会出现在里面）
-    func reloadModules() { modules = engine.modules(); reloadDetail() }
 
     /// 让模型读这份画像指定的文件夹，把总结填进画像内容
     func summarizeProfile(_ id: String) {
@@ -677,21 +645,18 @@ final class AppState: ObservableObject {
         reloadDetail()
     }
 
-    func setReadingPurpose(_ pid: String, _ purpose: String) {
-        store.updateMeta(pid) { $0.purpose = purpose }
-        paperChanged(pid)
-    }
-
     // MARK: 阅读记忆
 
-    func updateGuide(scope: String, manual: Bool) {
+    func updateMemory(manual: Bool) {
         if manual { guard needModel() else { return } } else { guard config.isConfigured else { return } }
         guard !engine.runs.contains(where: { $0.kind == "guide" && $0.isActive }) else { return }
-        engine.updateGuide(scope: scope) { [weak self] memory in
+        engine.updateMemory { [weak self] text in
             guard let self else { return }
-            self.config.readingMemories[scope] = memory
+            self.config.readingMemory = text
+            self.config.memoryUpdated = Date().timeIntervalSince1970
             if manual { self.show("阅读记忆已更新") }
         }
+        if !manual { config.memoryUpdated = max(config.memoryUpdated, Date().timeIntervalSince1970 - 86400 + 3600) }   // 自动更新失败时一小时后再试
     }
 
     // MARK: 关联
@@ -702,6 +667,19 @@ final class AppState: ObservableObject {
         reloadRows()
         show("已加入资料库，正在找全文：\(r.title.prefix(40))")
         if !store.hasText(id) { engine.runBatch([id], fetchOnly: true) }
+        syncBusy()
+    }
+
+    /// 在某篇论文的"关联"对话里让 AI 解释：切到那篇论文的关联标签，问题和回答显示在对话框里
+    func explainInLinks(_ pid: String, kind: String, name: String, related: PaperLinks.Related?) {
+        guard needModel() else { return }
+        guard store.hasText(pid) else { show("这篇论文还没有全文"); return }
+        if currentID != pid { openFromAnywhere(pid) } else { NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true }?.makeKeyAndOrderFront(nil) }
+        setTab("links")
+        let tid = engine.thread(pid, kind: "links").id
+        guard engine.activeRun(pid, "ask:\(tid)") == nil else { show("上一条还在回答"); return }
+        engine.explainInLinks(pid, kind: kind, name: name, related: related)
+        pending[tid] = kind == "usage" ? "「\(name)」在这篇论文里怎么用？" : kind == "paper" ? "介绍一下《\(name)》" : "解释「\(name)」"
         syncBusy()
     }
 
@@ -1102,11 +1080,11 @@ final class AppState: ObservableObject {
     func addFromDiscover(_ items: [FeedItem], read: Bool) {
         let ids = engine.addFeedItems(items)
         reloadRows()
-        show("已加入 \(ids.count) 篇" + (read ? "，开始在后台速读" : ""))
-        if read, needModel() { engine.runBatch(ids, modeID: "quick") } else {
+        show("已加入 \(ids.count) 篇")
+        do {
             // 加进来就自动取全文；只有题录的中文文献（知网、万方等）不去试，留给研究者自己下载后拖进来
             let fetchable = ids.filter { !store.hasText($0) && !Finder.entryOnly(store.meta($0)?.url ?? "") }
-            if !fetchable.isEmpty { engine.runBatch(fetchable, fetchOnly: true) }
+            if !fetchable.isEmpty { engine.runBatch(fetchable) }
             if fetchable.count < ids.count, config.isConfigured { engine.identifyVenues(); engine.organize(onlyNew: true) }
         }
         syncBusy()

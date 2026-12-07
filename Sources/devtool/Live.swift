@@ -3,42 +3,55 @@ import Foundation
 import PaperCore
 
 extension Checks {
-    /// 用你真实的资料库、配置和钥匙串里的 Key 跑一个模块，看实际的耗时、用量和是否被截断
+    /// 用真实配置给一篇论文生成论文档案（用法：--live [论文 id 片段]）。PAPER_DATA_DIR 建议指向副本
     @MainActor
     static func live(_ mid: String, paper: String = "") async {
         let store = Store()
         let eng = Engine(store: store, secrets: FileSecrets())
-        let lib = store.library()
-        guard let pid = lib.order.first(where: { store.hasText($0) && (paper.isEmpty || $0.contains(paper)) }), let m = lib.papers[pid] else { print("资料库里没有带全文的论文"); return }
-        let rc = eng.config.role(eng.modules().first { $0.id == mid }?.role ?? "strong")
-        print("论文：\(m.title)\n模块：\(mid)　模型：\(rc.model)　思考强度：\(rc.effort ?? "默认")　最大输出：\(rc.maxTokens ?? 0)")
+        let key = mid == "brief" || mid == "digest" ? paper : mid
+        guard let pid = store.library().order.first(where: { store.hasText($0) && (key.isEmpty || $0.contains(key)) }), let m = store.meta(pid) else { print("资料库里没有带全文的论文"); return }
+        print("论文：\(m.title)　模型：\(eng.config.role("strong").model)")
         let t0 = Date()
-        let run = eng.runModule(pid, mid)
+        let run = eng.makeDigest(pid)
         await run.wait()
-        guard run.status == .done, let r = store.moduleResult(pid, mid) else { print("失败：\(run.error)\n\(run.log.joined(separator: "\n"))"); return }
-        let st = eng.pages(for: pid)?.stats(CiteParser.extract(r.text).cites)
-        print(String(format: "完成：%.0f 秒，输入 %d / 输出 %d token，正文 %d 字，截断：%@，日志：%@", Date().timeIntervalSince(t0), r.meta.usage.input, r.meta.usage.output, r.text.count, r.meta.outputCut == true ? "是" : "否", run.log.joined(separator: " | ")))
-        print("—— 阅读身份 ——\n\(eng.persona(pid))")
-        if let st { print("引文 \(st.total) 条：核对到 \(st.exact)，相近 \(st.approx)，未找到 \(st.missing)，仅页码 \(st.pageOnly)") }
-        print("—— 开头 ——\n\(r.text.prefix(420))\n—— 结尾 ——\n\(r.text.suffix(160))")
+        print(String(format: "论文档案：%@，%.0f 秒", run.status == .done ? "完成" : "失败 " + run.error, Date().timeIntervalSince(t0)))
+        print(store.digest(pid))
     }
 
-    /// 用真实配置在问答里连着问几个问题（用法：--ask 正在看的部分 问题1 问题2 …）。跑完把问答记录恢复原样
+    /// 用真实配置在一个新的阅读对话里连着问几个问题（用法：--ask [论文 id 片段] 问题1 问题2 …），再在笔记和关联的对话里各问一次。
+    /// 会写入对话记录，PAPER_DATA_DIR 请指向副本
     @MainActor
     static func liveAsk(_ args: [String]) async {
         let store = Store()
         let eng = Engine(store: store, secrets: FileSecrets())
-        guard let pid = store.library().order.first(where: { store.hasText($0) }), args.count >= 2 else { print("用法：--ask 正在看的部分 问题…"); return }
-        let saved = store.chat(pid)
-        defer { store.saveChat(pid, saved) }
-        store.saveChat(pid, [])
-        for q in args.dropFirst() {
+        var qs = args
+        let key = qs.first.map { q in store.library().order.contains { $0.contains(q) } ? q : "" } ?? ""
+        if !key.isEmpty { qs.removeFirst() }
+        guard let pid = store.library().order.first(where: { store.hasText($0) && (key.isEmpty || $0.contains(key)) }), !qs.isEmpty else { print("用法：--ask [论文 id 片段] 问题…"); return }
+        print("论文：\(store.meta(pid)?.title ?? "")")
+        let t = eng.newThread(pid)
+        func show(_ tid: String, _ q: String) async {
             let t0 = Date()
-            let run = eng.chat(pid, message: q, viewing: args[0])
+            let run = eng.ask(pid, thread: tid, message: q)
             await run.wait()
-            guard run.status == .done, let a = store.chat(pid).last else { print("问：\(q)\n失败：\(run.error)"); continue }
+            guard run.status == .done, let a = store.threads(pid).first(where: { $0.id == tid })?.messages.last else { print("问：\(q)\n失败：\(run.error)"); return }
             let st = eng.pages(for: pid)?.stats(CiteParser.extract(a.content).cites)
-            print(String(format: "问：%@\n答（%.0f 秒，%d 字，引文 %d 条、核对到 %d）：\n%@\n", q, Date().timeIntervalSince(t0), a.content.count, st?.total ?? 0, (st?.exact ?? 0) + (st?.approx ?? 0), a.content))
+            print(String(format: "问：%@\n答（%.0f 秒，%d 字，输入 %d / 命中缓存 %d token，引文 %d 条、核对到 %d，依据：%@）：\n%@\n", q, Date().timeIntervalSince(t0), a.content.count,
+                         a.usage?.input ?? 0, a.usage?.cached ?? 0, st?.total ?? 0, (st?.exact ?? 0) + (st?.approx ?? 0), a.contextNote ?? "", a.content))
+            if let p = a.proposal { print("—— 笔记草稿 ——\n\(p.prefix(1500))\n") }
+            // 等追问建议和日志写完
+            for _ in 0..<600 where eng.activeRun(pid, "followup:\(tid)") != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            print("追问建议：\(store.threads(pid).first { $0.id == tid }?.suggestions ?? [])\n")
+        }
+        for q in qs { await show(t.id, q) }
+        print("—— 论文日志 ——\n" + store.paperLog(pid).suffix(6).map { "〔\($0.source)〕\($0.text)" }.joined(separator: "\n"))
+        if ProcessInfo.processInfo.environment["LIVE_NOTES"] != nil {
+            await show(eng.thread(pid, kind: "notes").id, "把这份笔记整理一下：按主题重新组织，合并重复的内容。")
+        }
+        if ProcessInfo.processInfo.environment["LIVE_LINKS"] != nil, let c = store.links(pid)?.concepts.first {
+            let run = eng.explainInLinks(pid, kind: "concept", name: c.name)
+            await run.wait()
+            print("关联对话：解释「\(c.name)」→ \(run.status == .done ? "" : run.error)\n\(store.threads(pid).first { $0.id == "links" }?.messages.last?.content.prefix(800) ?? "")")
         }
     }
 
@@ -58,26 +71,6 @@ extension Checks {
                 if let b = q.balance { print("\(p.name)：余额 \(b)") }
             } catch { print("\(p.name)：查询失败 \(error.localizedDescription)") }
         }
-    }
-
-    /// 用真实配置深挖带读稿里的一条（用法：--dig 模块 这一条开头的文字）。会改动这一节的分析，调用前自行备份
-    @MainActor
-    static func liveDig(_ mid: String, _ shown: String) async {
-        let store = Store()
-        let eng = Engine(store: store, secrets: FileSecrets())
-        guard let pid = store.library().order.first(where: { store.hasText($0) }), let before = store.moduleResult(pid, mid) else { print("没有这一节的分析"); return }
-        guard let t = Dig.find(before.text, shown: shown) else { print("没有定位到这一条"); return }
-        print("定位到第 \(t.line + 1) 行：\(t.text.prefix(80))…")
-        let t0 = Date()
-        let run = eng.dig(pid, mid, shown: shown)
-        await run.wait()
-        guard run.status == .done, let after = store.moduleResult(pid, mid) else { print("失败：\(run.error) \(run.log.joined(separator: " | "))"); return }
-        let lines = after.text.components(separatedBy: "\n")
-        let i = lines.firstIndex { $0.contains(Dig.marker) } ?? 0
-        let block = lines[i...].prefix { $0.trimmingCharacters(in: .whitespaces).hasPrefix(">") }.joined(separator: "\n")
-        let st = eng.pages(for: pid)?.stats(CiteParser.extract(block).cites)
-        print(String(format: "完成：%.0f 秒，这一节从 %d 字变成 %d 字，引文 %d 条、核对到 %d。日志：%@", Date().timeIntervalSince(t0), before.text.count, after.text.count, st?.total ?? 0, (st?.exact ?? 0) + (st?.approx ?? 0), run.log.joined(separator: " | ")))
-        print("—— 插在第 \(i + 1) 行（这一条在第 \(t.line + 1) 行）——\n\(block)")
     }
 
     /// 用真实配置和真实的检索接口按要求找论文（用法：--find 要求）。不改动资料库
@@ -109,18 +102,15 @@ extension Checks {
         print("整理关联：\(r1.status == .done ? "完成" : "失败 " + r1.error)")
         for c in store.links(pid)?.concepts ?? [] { print("  [\(c.kind)] \(c.name)：\(c.note)") }
         for r in store.links(pid)?.related ?? [] { print("  〔\(r.relation)〕\(r.title.prefix(70)) — \(r.authors) \(r.year)：\(r.why)") }
-        let r2 = eng.makeMindmap(pid)
-        await r2.wait()
-        print("思维导图：\(r2.status == .done ? "完成" : "失败 " + r2.error)\n\(store.mindmap(pid))")
     }
 
     @MainActor static func liveGuide() async {
         let eng = Engine(store: Store(), secrets: FileSecrets())
-        print("—— 给模型的材料 ——\n\(eng.guideMaterial())\n——")
+        print("—— 给模型的材料 ——\n\(eng.memoryMaterial())\n——")
         var out = ""
-        let r = eng.updateGuide { out = $0.preferences.text }
+        let r = eng.updateMemory { out = $0 }
         await r.wait()
-        print(r.status == .done ? "—— 带读指引 ——\n\(out)" : "失败：\(r.error)")
+        print(r.status == .done ? "—— 阅读记忆（\(out.count) 字）——\n\(out)" : "失败：\(r.error)")
     }
 
     @MainActor static func liveFetch(_ pid: String) async {

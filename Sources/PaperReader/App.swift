@@ -47,10 +47,10 @@ struct PaperReaderApp: App {
                 Button("关闭当前标签页") { if let c = state.currentID { state.closeTab(c) } }.keyboardShortcut("w", modifiers: [.command, .shift])
                 Button("找论文…") { state.discoverSource = "find"; state.sheet = .discover }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
-            CommandMenu("带读") {
-                Button("一键带读") { state.runPipeline() }.keyboardShortcut("r")
-                Button("上一步") { state.stepTab(-1) }.keyboardShortcut("[")
-                Button("下一步") { state.stepTab(1) }.keyboardShortcut("]")
+            CommandMenu("阅读") {
+                Button("新对话") { state.setTab("read"); state.newThread() }.keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("上一个标签") { state.stepTab(-1) }.keyboardShortcut("[")
+                Button("下一个标签") { state.stepTab(1) }.keyboardShortcut("]")
                 Divider()
                 Button("上一篇") { state.stepPaper(-1) }.keyboardShortcut(.upArrow, modifiers: [.command, .option])
                 Button("下一篇") { state.stepPaper(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
@@ -315,14 +315,6 @@ struct RootView: View {
             }
             ToolbarItemGroup {
                 if let pid = state.currentID, state.detail != nil {
-                    if state.engine.activeRun(pid, "pipeline") == nil {
-                        Menu {
-                            ForEach(state.config.modes) { m in Button("\(m.name)（\(m.modules.count) 个模块）") { state.runPipeline(mode: m.id) } }
-                            Divider()
-                            Button("全部重新生成") { state.runPipeline(force: true) }
-                        } label: { Label("一键带读", systemImage: "play.fill") } primaryAction: { state.runPipeline() }
-                            .help("按「\(state.config.mode(state.config.defaultMode).name)」模式带读，已生成的模块会跳过（⌘R）")
-                    }
                     Button { state.togglePDF() } label: { Label("原文", systemImage: "doc.richtext") }.help("显示或隐藏原文（⇧⌘P）")
                     Menu {
                         Button("编辑论文信息…") { state.sheet = .editMeta }
@@ -377,16 +369,16 @@ struct WelcomeView: View {
     static let steps: [(String, String)] = [
         ("配置模型", "在设置里粘贴一个 API Key 就能用：自动识别服务商、选好模型和支持的思考强度。支持 MiniMax、DeepSeek、OpenAI、Claude、Gemini、Kimi、通义、智谱等，以及任何兼容 OpenAI 或 Anthropic 协议的服务。"),
         ("找论文、导入论文", "左上角「找论文」：输入标题、链接或一段研究要求，大模型联网检索并筛选。也可以把 PDF 拖进窗口，或导入知网、Zotero 的题录。"),
-        ("速读和精读", "速读几分钟读懂一篇论文：要解决什么问题、靠什么思路、能做到什么。精读思路一样，但讲得更细、更深。AI 会按你的研究方向和使用习惯调整带读的侧重点。"),
+        ("以对话读论文", "打开论文，标题下面是一段话总结；想知道什么就在「论文阅读」里问，可以开多个对话，像标签页一样切换。每次回答后 AI 会建议几个可以接着问的问题。"),
         ("对照原文", "每个判断都附原文引句并自动核对：绿色表示核对到了，红色表示可能是模型编的。点击跳到原文并高亮那句话。"),
-        ("批注与追问", "在原文上选中文字就能高亮、写批注、翻译（译过的句子会记住）；可以翻译全文并保留版式，扫描件自动加文字层；分析下方的问答框可以随时追问。"),
-        ("关系图和思维导图", "AI 整理每篇论文用到的理论、方法和相关论文，画出资料库的关系图，并按引用推荐接着读什么；笔记可以生成思维导图和词云。多台设备通过云存储自动同步。"),
+        ("批注与笔记", "在原文上选中文字就能高亮、写批注、翻译；觉得有用的回答点「加入笔记」。笔记下方的对话框可以一键整理笔记，或者按你的要求整理。"),
+        ("关联和关系图", "AI 整理每篇论文用到的理论、方法和相关论文，画出资料库的关系图，并按引用推荐接着读什么；点一个概念就能在关联的对话里让 AI 解释、接着追问。"),
     ]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("论文带读助手").font(.largeTitle.weight(.semibold))
-            Text("以审稿人的视角逐篇深读论文。").foregroundStyle(.secondary)
+            Text("以对话的方式读懂论文，用得越多越懂你。").foregroundStyle(.secondary)
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 12)], spacing: 12) {
                 ForEach(Array(Self.steps.enumerated()), id: \.0) { i, s in
                     VStack(alignment: .leading, spacing: 5) {

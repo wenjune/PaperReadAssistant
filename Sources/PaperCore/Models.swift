@@ -154,6 +154,12 @@ public struct ChatMsg: Codable, Identifiable, Hashable {
     public var page: Int?
     /// AI 提出的可选追问。只有发送后的消息才写成用户消息。
     public var suggestions: [String]?
+    /// 笔记对话里 AI 给出的新笔记草稿，以及研究者怎么处理的（replace / append / discard）
+    public var proposal: String?
+    public var proposalState: String?
+    /// 这条回答用了什么上下文（例如"全文（缓存命中 92%）"）
+    public var contextNote: String?
+    public var usage: Usage?
 
     public init(role: String, content: String, model: String? = nil, image: String? = nil, page: Int? = nil) {
         self.role = role
@@ -164,58 +170,16 @@ public struct ChatMsg: Codable, Identifiable, Hashable {
     }
 }
 
-// MARK: - 带读模块
-
-public struct ModuleDef: Identifiable, Hashable {
-    public var id: String
-    public var title: String
-    public var order: Int
-    public var role: String
-    public var deps: [String]
-    public var focus: [String]
-    public var needsReviews: Bool
-    public var desc: String
-    public var body: String
-    /// 可选：附带哪类章节的页面截图（例如 experiments），需要多模态模型
-    public var pageImages: String
-    public var fileName: String
-    public var customized: Bool
-}
-
 public struct Usage: Codable, Hashable, Sendable {
     public var input: Int = 0
     public var output: Int = 0
-    public init(input: Int = 0, output: Int = 0) {
+    /// 输入里命中提示词缓存的部分（服务商报告了才有）
+    public var cached: Int?
+    public init(input: Int = 0, output: Int = 0, cached: Int? = nil) {
         self.input = input
         self.output = output
+        self.cached = cached
     }
-}
-
-public struct ModuleMeta: Codable, Hashable {
-    public var model: String = ""
-    public var provider: String = ""
-    public var role: String = ""
-    public var time: Double = 0
-    public var seconds: Double = 0
-    public var usage: Usage = Usage()
-    public var truncated: Bool = false
-    public var outputCut: Bool? = nil
-    public var sourceTime: Double?
-    public var reviewState: String?
-    public var charsIn: Int = 0
-    public var think: String = ""
-    public var style: String? = nil
-    public init() {}
-
-    public func isFromOlderVersion(than current: Double) -> Bool {
-        if let sourceTime { return sourceTime != current }
-        return time > 0 && time < current
-    }
-}
-
-public struct ModuleResult: Hashable {
-    public var text: String
-    public var meta: ModuleMeta
 }
 
 // MARK: - 配置
@@ -266,17 +230,6 @@ public struct ArchiveConfig: Codable, Equatable, Sendable {
     public init() {}
 }
 
-public struct ReadingMode: Codable, Identifiable, Hashable {
-    public var id: String
-    public var name: String
-    public var modules: [String]
-    public init(id: String, name: String, modules: [String]) {
-        self.id = id
-        self.name = name
-        self.modules = modules
-    }
-}
-
 public struct AppConfig: Codable, Equatable {
     public var providers: [Provider] = []
     /// strong / fast / chat / vision
@@ -286,28 +239,14 @@ public struct AppConfig: Codable, Equatable {
         "chat": RoleConfig(temperature: 0.5, maxTokens: 32000),
         "vision": RoleConfig(maxTokens: 32000),
     ]
-    public var moduleRoles: [String: String] = [:]
     public var focus: String = ""
-    /// 默认的阅读目的
-    public var purpose: String = "triage"
-    /// 研究者自己写过的阅读目的，下次直接选
-    public var customPurposes: [String] = []
-    /// 模块生成后，把没有核对到的引句交给模型对照原文修正一次
-    public var repairCitations: Bool = true
     public var maxChars: Int = 160_000
     public var concurrency: Int = 2
     public var autoFetch: Bool = true
-    /// single = 单审稿人；panel = 三位审稿人加主审汇总
-    public var reviewStyle: String = "single"
-    public var modes: [ReadingMode] = AppConfig.defaultModes
-    public var defaultMode: String = "quick"
     /// 配置格式的版本，用于升级旧配置
-    public var configVersion: Int = 13
+    public var configVersion: Int = 14
     /// 从服务商的模型列表接口取到的模型能力（键是 服务商 id|模型名）
     public var modelCaps: [String: ModelCaps] = [:]
-    /// 实验审查时附带实验章节的页面截图（需要多模态模型）
-    public var attachPageImages: Bool = true
-    public var maxPageImages: Int = 8
     /// 订阅额度用尽时自动等待重置后继续
     public var waitForQuota: Bool = true
     public var notify: Bool = true
@@ -317,10 +256,15 @@ public struct AppConfig: Codable, Equatable {
     public var pdfCapMB: Int = 1024
     /// 找论文时不用的来源（见 Finder.sources）；默认都用
     public var sourcesOff: [String] = []
-    /// 阅读记忆按画像 ID 保存，空键用于通用要求和无画像时的偏好。
-    public var readingMemories: [String: ReadingMemory] = [:]
+    /// 阅读记忆：研究者读论文时较上层的偏好（一个文本框，研究者可以直接改）
+    public var readingMemory: String = ""
+    public var memoryUpdated: Double = 0
+    /// 每天自动更新一次阅读记忆
     public var guideAuto: Bool = true
-    /// 旧版的自由文本可能含用户手写要求，升级时迁入通用要求。
+    /// 每次回答后让 AI 想几个追问
+    public var followUps: Bool = true
+    /// 旧版的阅读记忆，读取后迁移
+    public var readingMemories: [String: ReadingMemory] = [:]
     public var readingGuide: String = ""
     /// 研究画像可以有多份（不同的方向或课题），每份有自己的名字；activeProfile 是默认用的那一份
     public var profiles: [ResearchProfile] = []
@@ -333,8 +277,6 @@ public struct AppConfig: Codable, Equatable {
     public var profileUpdated: Double = 0
     /// 导入纯图片的 PDF 时自动加文字层
     public var autoTextLayer: Bool = true
-    /// 深读分三步：通读记笔记 → 逐节撰写 → 对照原文复核
-    public var deepWorkflow: Bool = true
     /// 自动检查更新；是否接收测试版
     public var checkUpdates: Bool = true
     public var betaUpdates: Bool = true
@@ -342,26 +284,20 @@ public struct AppConfig: Codable, Equatable {
     public var skippedVersion: String = ""
     /// 设置了云存储时，资料库的内容自动同步到云端
     public var cloudSync: Bool = true
-    /// 追问时的快捷问题
-    public var quickAsks: [String] = ["用最通俗的话解释核心方法", "最关键的公式里每一项是什么意思？", "这篇论文最大的漏洞是什么？",
-                                      "如果要复现，最难的是哪一步？", "和最接近的工作相比，到底新在哪？", "这个结论在什么条件下不成立？"]
+    /// 起步问题：还没开始对话时显示，点一下放进输入框
+    public var quickAsks: [String] = ["这篇论文要解决什么问题？用通俗的话讲讲", "核心思路是什么？为什么这样做能行", "它能做到什么，边界在哪里", "对我的研究有什么启发"]
 
     public init() {}
 
-    public static let defaultModes: [ReadingMode] = [
-        ReadingMode(id: "quick", name: "速读", modules: ["brief"]),
-        ReadingMode(id: "deep", name: "速读 + 精读", modules: ["brief", "deep"]),
-    ]
-
-    /// 研究者配置三个模型：读论文（roles["strong"]，最好的模型，只用在带读和笔记整理上）、对话（roles["chat"]，不填就用读论文的）、
-    /// 杂活（roles["util"]，翻译、找论文、分类这类不需要深度思考的工作，不填就用对话模型）。其余用途由它们推出来：
-    /// - fast：速读、阅读身份、筛选论文、引文修正这类轻量任务，用读论文的模型、取它支持的最低思考强度
-    /// - vision：框选图表讲解，在两个模型里选确认支持图像的（优先对话模型）；都不支持时用对话模型，只发文字
-    /// - backup：旧配置里设过的备用模型，界面上不再出现
+    /// 研究者配置的模型：论文阅读（roles["strong"]，最好的模型：对话、论文档案、阅读记忆）、杂活（roles["util"]，翻译、找论文、分类、关联、追问建议等，
+    /// 不填就用论文阅读模型的最低思考强度），外加备用。其余用途由它们推出来：
+    /// - chat：和论文阅读是同一个模型（以前单独的"对话"模型已经合并）
+    /// - fast：论文阅读模型取它支持的最低思考强度
+    /// - vision：框选图表讲解，论文阅读模型支持图像时用它，否则只发文字
     public func role(_ name: String) -> RoleConfig {
         let reading = withAutoOutput(roles["strong"] ?? RoleConfig())
         let set = { (r: RoleConfig?) -> RoleConfig? in r.flatMap { !$0.provider.isEmpty && !$0.model.isEmpty ? self.withAutoOutput($0) : nil } }
-        let chat = set(roles["chat"]) ?? reading
+        let chat = reading
         switch name {
         case "chat": return chat
         case "fast":
@@ -369,13 +305,10 @@ public struct AppConfig: Codable, Equatable {
             if let low = caps(provider: r.provider, model: r.model)?.efforts.first { r.effort = low }
             return r
         case "vision":
-            if caps(provider: chat.provider, model: chat.model)?.vision == true { return chat }
-            if caps(provider: reading.provider, model: reading.model)?.vision == true { return reading }
-            return chat
+            return reading
         case "util":
-            // 杂活（翻译、找论文、分类、识别来源、整理关联等）：单独配了就用它；没配时用对话模型，对话模型也没配就用读论文模型的最低思考强度
+            // 杂活：单独配了就用它，没配时用论文阅读模型的最低思考强度
             if let u = set(roles["util"]) { return u }
-            if let c = set(roles["chat"]) { return c }
             return role("fast")
         case "backup": return set(roles["backup"]) ?? reading
         default: return reading
@@ -394,51 +327,13 @@ public struct AppConfig: Codable, Equatable {
     public var visionNote: String {
         let v = role("vision")
         guard !v.model.isEmpty else { return "" }
-        return caps(provider: v.provider, model: v.model)?.vision == true ? "框选图表讲解用 \(v.model)（支持图像）" : "两个模型都没有确认支持图像，框选图表时只发那一页的文字"
+        return caps(provider: v.provider, model: v.model)?.vision == true ? "框选图表讲解用 \(v.model)（支持图像）" : "论文阅读模型没有确认支持图像，框选图表时只发那一页的文字"
     }
 
     public func provider(_ id: String) -> Provider? { providers.first { $0.id == id } }
     public var isConfigured: Bool {
         let s = roles["strong"] ?? RoleConfig()
         return !s.model.isEmpty && provider(s.provider) != nil
-    }
-    public func mode(_ id: String) -> ReadingMode { modes.first { $0.id == id } ?? modes.first ?? AppConfig.defaultModes[1] }
-}
-
-/// 阅读目的。同一篇论文，为了不同的目的去读，要看的东西不一样（Carey 等，"Ten simple rules for reading a scientific paper" 的第一条）。
-/// 自带三种；研究者也可以写自己的目的，存在 AppConfig.customPurposes 里，下次直接选。
-public struct Purpose: Identifiable, Hashable {
-    public var id: String
-    public var name: String
-    public var guide: String
-    /// 速读最后一节"对你有什么用"里要写的内容
-    public var ask: String = ""
-    /// 详略和侧重：每一步写作时都带上。三种目的走一样的通读和复核流程，区别只在写法
-    public var style: String = Purpose.detailed
-    public var isCustom = false
-
-    public static let detailed = ""
-    public static let all = [
-        Purpose(id: "triage", name: "快速了解", guide: "研究者想弄明白这篇论文讲了什么、值不值得深入。", style: ""),
-        Purpose(id: "learn", name: "学习", guide: "研究者想真正学会这篇论文：能用自己的话讲给同行听，能借鉴到自己的研究里。超出研究者方向的概念要解释清楚。", style: ""),
-        Purpose(id: "apply", name: "借鉴研究设计", guide: "重点读设计选择、材料与方法、外部复用的前提和局限。"),
-        Purpose(id: "cite", name: "核对是否可引用", guide: "重点核实研究对象、主张原句、结果的适用范围与反例，给出可跳转的证据。"),
-    ]
-
-    /// 研究者自己写的目的
-    public static func custom(_ text: String) -> Purpose {
-        Purpose(id: text, name: text, guide: "研究者这次读这篇论文的目的：\(text)。所有内容都围绕这个目的取舍，和它无关的一笔带过。",
-                ask: "围绕读者的目的（\(text)），最有用的 2–3 条信息，具体到页码或章节。", isCustom: true)
-    }
-
-    public static func get(_ id: String?) -> Purpose {
-        guard let id, !id.isEmpty else { return all[0] }
-        if let p = all.first(where: { $0.id == id }) { return p }
-        // 旧版本的目的
-        switch id {
-        case "use", "review": return all[1]
-        default: return custom(id)
-        }
     }
 }
 

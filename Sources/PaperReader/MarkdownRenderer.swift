@@ -12,7 +12,7 @@ enum MarkdownRenderer {
         var dig = false
     }
 
-    static let citeScheme = "prcite", revealScheme = "prreveal", digScheme = "prdig"
+    static let citeScheme = "prcite", revealScheme = "prreveal", digScheme = "prdig", actionScheme = "pract"
     static let placeholderRx = Rx(#"⟦C(\d+)⟧"#)
 
     static func font(_ size: CGFloat, bold: Bool = false, italic: Bool = false, mono: Bool = false) -> NSFont {
@@ -271,8 +271,22 @@ enum MarkdownRenderer {
     }
 
     /// 问答记录：每条消息一段，图表提问附上截图
-    static func renderChat(_ msgs: [ChatMsg], live: String?, liveNote: String, pages: PaperPages?, dir: URL, size: CGFloat = 14) -> NSAttributedString {
+    static func renderChat(_ msgs: [ChatMsg], live: String?, liveNote: String, pages: PaperPages?, dir: URL, size: CGFloat = 14, actions: Bool = false) -> NSAttributedString {
         let out = NSMutableAttributedString()
+        /// 回答下面的一行小字操作：有动作的是链接，没有的是说明
+        func line(_ items: [(String, String?)], _ mid: String) {
+            let ps = NSMutableParagraphStyle()
+            ps.paragraphSpacingBefore = 6
+            let row = NSMutableAttributedString(string: "\n", attributes: [.font: font(size - 3)])
+            for (i, it) in items.enumerated() {
+                if i > 0 { row.append(NSAttributedString(string: "　·　", attributes: [.font: font(size - 3), .foregroundColor: NSColor.tertiaryLabelColor])) }
+                var a: [NSAttributedString.Key: Any] = [.font: font(size - 3), .foregroundColor: it.1 == nil ? NSColor.tertiaryLabelColor : NSColor.controlAccentColor]
+                if let act = it.1 { a[.link] = URL(string: "\(actionScheme)://\(act)?m=\(mid)")!; a[.cursor] = NSCursor.pointingHand }
+                row.append(NSAttributedString(string: it.0, attributes: a))
+            }
+            row.addAttribute(.paragraphStyle, value: ps, range: NSRange(location: 0, length: row.length))
+            out.append(row)
+        }
         func head(_ s: String, _ color: NSColor) {
             let ps = NSMutableParagraphStyle()
             ps.paragraphSpacingBefore = out.length == 0 ? 0 : 18
@@ -291,12 +305,30 @@ enum MarkdownRenderer {
                     out.append(NSAttributedString(string: "\n", attributes: [.font: font(size)]))
                 }
             } else {
-                head("导师" + (m.model.map { " · \($0)" } ?? ""), .secondaryLabelColor)
+                head("AI" + (m.model.map { " · \($0)" } ?? ""), .secondaryLabelColor)
             }
             out.append(render(m.displayContent, pages: pages, Options(size: size)))
+            guard m.role == "assistant" else { continue }
+            if let p = m.proposal {
+                // 笔记草稿：框起来显示，下面是替换 / 加入 / 放弃
+                let ps = NSMutableParagraphStyle()
+                ps.paragraphSpacingBefore = 10
+                out.append(NSAttributedString(string: "\n整理后的笔记（草稿）\n", attributes: [.font: font(size - 1.5, bold: true), .foregroundColor: NSColor.systemOrange, .paragraphStyle: ps]))
+                let body = NSMutableAttributedString(attributedString: render(p, pages: pages, Options(size: size - 1)))
+                body.addAttribute(.backgroundColor, value: NSColor.systemOrange.withAlphaComponent(0.06), range: NSRange(location: 0, length: body.length))
+                out.append(body)
+                if actions {
+                    if let st = m.proposalState {
+                        line([(["replace": "已替换笔记", "append": "已加入笔记", "discard": "已放弃"][st] ?? st, nil)], m.id)
+                    } else {
+                        line([("替换笔记", "replace"), ("加入笔记", "append"), ("放弃", "discard")], m.id)
+                    }
+                }
+            }
+            if actions { line([("加入笔记", "note"), ("复制", "copy"), ("重新回答", "again")] + (m.contextNote.map { [("依据：" + $0, nil)] } ?? []), m.id) }
         }
         if let live {
-            head("导师" + (liveNote.isEmpty ? "" : " · \(liveNote)"), .secondaryLabelColor)
+            head("AI" + (liveNote.isEmpty ? "" : " · \(liveNote)"), .secondaryLabelColor)
             out.append(render(live.isEmpty ? "思考中…" : live, pages: pages, Options(streaming: true, size: size)))
         }
         return out
