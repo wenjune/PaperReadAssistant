@@ -600,19 +600,16 @@ pdfView(pid, d, translated: viewMode == 1 && hasTranslated(pid))
             } else if let run = state.engine.activeRun(pid, "pdf") {
                 RunStatusView(run: run, title: "正在取回 PDF…")
             } else {
-                VStack(spacing: 10) {
-                    hint(d.pdfState == "archived" ? "PDF 已归档到云端。" : d.pdfState == "released" ? "PDF 已从本地释放，可以重新下载。" : "本地没有这篇论文的 PDF。", icon: "icloud.and.arrow.down")
-                    Button("取回 PDF") { state.ensurePDFForViewing() }
-                }
+                EmptyState(icon: d.pdfState == "archived" ? "icloud.and.arrow.down" : "arrow.down.doc",
+                           title: d.pdfState == "archived" ? "PDF 在云端" : d.pdfState == "released" ? "PDF 已从本地释放" : "本地没有 PDF",
+                           detail: d.pdfState == "archived" ? "为了节省本地空间，这篇论文的 PDF 归档到了云端。取回后就能看原文、批注和翻译。" : "取回后就能看原文、批注和翻译。",
+                           action: ("取回 PDF", "arrow.down.circle.fill", { state.ensurePDFForViewing() }))
             }
         } else { Spacer() }
     }
 
     func hint(_ s: String, icon: String) -> some View {
-        VStack(spacing: 8) {
-            Image(systemName: icon).font(.system(size: 30)).foregroundStyle(.secondary)
-            Text(s).foregroundStyle(.secondary)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        EmptyState(icon: icon, title: s, detail: "", action: nil)
     }
 
     /// 翻译记录的操作：加入笔记、复制译文、删除标记
@@ -663,19 +660,50 @@ pdfView(pid, d, translated: viewMode == 1 && hasTranslated(pid))
 }
 
 /// 显示一个进行中任务的状态和日志
+/// 空状态：图标、标题、说明和一个主要按钮，整体在区域中间略偏上，按钮紧跟在说明下面
+struct EmptyState: View {
+    var icon: String
+    var title: String
+    var detail: String
+    var action: (String, String, () -> Void)?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 40, weight: .light)).foregroundStyle(.secondary)
+                    .frame(width: 76, height: 76).background(Color.primary.opacity(0.05), in: Circle())
+                Text(title).font(.title3.weight(.semibold)).multilineTextAlignment(.center)
+                if !detail.isEmpty {
+                    Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 320)
+                }
+                if let action {
+                    Button(action: action.2) { Label(action.0, systemImage: action.1).padding(.horizontal, 6) }
+                        .buttonStyle(.borderedProminent).controlSize(.large).padding(.top, 6)
+                }
+            }.padding(24)
+            Spacer(minLength: 0)
+            Spacer(minLength: 0)   // 两份下方留白：整体略偏上，视线更自然
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct RunStatusView: View {
     @ObservedObject var run: LiveRun
     var title: String
 
     var body: some View {
-        VStack(spacing: 10) {
-            ProgressView()
-            Text(title).foregroundStyle(.secondary)
-            if !run.log.isEmpty {
-                Text(run.log.suffix(4).joined(separator: "\n")).font(.caption.monospaced()).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            Button("取消") { run.cancel() }
-        }.frame(maxWidth: .infinity, maxHeight: .infinity).padding()
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.large)
+                Text(title).font(.title3.weight(.semibold))
+                if let last = run.log.last { Text(last).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center).lineLimit(2).frame(maxWidth: 320) }
+                Button("取消") { run.cancel() }.controlSize(.large).padding(.top, 4)
+            }.padding(24)
+            Spacer(minLength: 0)
+            Spacer(minLength: 0)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

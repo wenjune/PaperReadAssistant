@@ -308,6 +308,7 @@ struct CollectionsList: View {
                     .buttonStyle(.borderless).help("新建文件夹")
             }.padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
             row("", "全部论文", "books.vertical")
+            row("_recent", "在读", "book")
             row("_none", "未分类", "tray")
             ScrollView {
                 // 按层级显示：子文件夹缩进排在上级下面；折叠起来的上级不显示子文件夹
@@ -371,18 +372,18 @@ struct CollectionsList: View {
             let ids = items.flatMap { $0.split(separator: "\n").map(String.init) }
             // 拖过来的是文件夹：放到这个文件夹下面（拖到"全部论文"是挪到最上层）
             if let f = ids.first, f.hasPrefix("folder:") {
-                guard id != "_none" else { return false }
+                guard id != "_none", id != "_recent" else { return false }
                 state.moveCollection(String(f.dropFirst(7)), under: id.isEmpty ? nil : id)
                 return true
             }
-            guard !ids.isEmpty, id != "" else { return false }
+            guard !ids.isEmpty, id != "", id != "_recent" else { return false }
             // 拖动就是移动：论文只留在拖到的这个文件夹里
             state.moveToCollection(ids, id == "_none" ? nil : id)
             return true
         } isTargeted: { target = $0 ? id : (target == id ? nil : target) }
         .modifier(FolderDrag(id: id))
         .contextMenu {
-            if !id.isEmpty, id != "_none" {
+            if !id.isEmpty, !id.hasPrefix("_") {
                 Button("新建子文件夹…") { if let n = askName("在「\(name)」下新建文件夹", "") { state.newCollection(n, under: id) } }
                 Button("重命名…") { if let n = askName("重命名文件夹", name) { state.renameCollection(id, n) } }
                 Menu("移到…") {
@@ -455,7 +456,7 @@ struct TranslationMenu: View {
 struct FolderDrag: ViewModifier {
     var id: String
     func body(content: Content) -> some View {
-        if id.isEmpty || id == "_none" { content } else { content.draggable("folder:" + id) }
+        if id.isEmpty || id.hasPrefix("_") { content } else { content.draggable("folder:" + id) }
     }
 }
 

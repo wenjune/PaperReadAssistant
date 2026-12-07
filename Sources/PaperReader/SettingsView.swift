@@ -215,6 +215,7 @@ struct ReadingSettings: View {
                 Toggle("每次回答后让 AI 想几个可以接着问的问题", isOn: $state.config.followUps)
                 Text("追问建议显示在最新一条回答下面，点一下放进输入框，可以改了再发。用杂活的模型，每次回答多一次便宜的调用。").font(.caption).foregroundStyle(.secondary)
                 Toggle("导入纯图片的 PDF（扫描件）时自动加文字层", isOn: $state.config.autoTextLayer)
+                Stepper("左侧「在读」显示最近打开过的 \(state.config.recentCount) 篇", value: $state.config.recentCount, in: 1...50)
             }
             Section("起步问题（每行一个）") {
                 TextEditor(text: $asks).frame(height: 90).font(.system(size: 12))

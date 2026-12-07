@@ -34,3 +34,4 @@
 - GitHub 仓库是 `wenjune/PaperReadAssistant`（以前叫 `wenjune/-`，GitHub 会重定向旧地址），`Updater.repo` 和 `release.sh` 的 `REPO` 要一致。
 - 选中翻译：`TransNote.rects / layer` 记下选中的位置，`PDFKitView.transNotes` 画成蓝紫色细虚线框加一个半透明「译」字小标（`TransBadge` 自己画）（annotation userName 是 "tr:<id>"），点到时 `ReaderPDFView.showTranslation` 在原处弹出 `TransPopover`。可拖动的分隔线统一用 `SplitBox`（Sources/PaperReader/SplitBox.swift），位置存在 UserDefaults 的 `split:<key>`，不要再用 HSplitView / VSplitView。
 - 设置里的文本（阅读边界、阅读记忆）编辑时只改草稿，点「保存」才写入；切换离开时由 `PromptSettings.confirmLeave` 询问。不要做按键即保存，会打断输入。
+- 左侧的固定项：`collectionFilter` 为 "" 全部论文、"_recent" 在读（`AppState.recentIDs`，按 lastOpened 取前 `config.recentCount` 篇）、"_none" 未分类；以 "_" 开头的都不是文件夹，不能拖入、不能改名。空状态统一用 `EmptyState`（PDFPane.swift）。

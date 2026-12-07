@@ -263,6 +263,8 @@ public struct AppConfig: Codable, Equatable {
     public var guideAuto: Bool = true
     /// 每次回答后让 AI 想几个追问
     public var followUps: Bool = true
+    /// 左侧"在读"里显示最近打开过的几篇
+    public var recentCount: Int = 10
     /// 旧版的阅读记忆，读取后迁移
     public var readingMemories: [String: ReadingMemory] = [:]
     public var readingGuide: String = ""

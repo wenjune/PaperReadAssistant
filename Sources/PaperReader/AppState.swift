@@ -85,8 +85,8 @@ final class AppState: ObservableObject {
     @Published var search = ""
     @Published var statusFilter = ""
     @Published var tagFilter = ""
-    /// 左侧文件夹："" 全部论文，"_none" 未分类，其余是文件夹 id
-    @Published var collectionFilter = "" { didSet { filterTree = collectionFilter.isEmpty || collectionFilter == "_none" ? [] : store.collectionTree(collectionFilter) } }
+    /// 左侧文件夹："" 全部论文，"_recent" 在读（最近打开过的几篇），"_none" 未分类，其余是文件夹 id
+    @Published var collectionFilter = "" { didSet { filterTree = collectionFilter.isEmpty || collectionFilter.hasPrefix("_") ? [] : store.collectionTree(collectionFilter) } }
     /// 选中的文件夹和它的所有子文件夹（选中上级时，子文件夹里的论文也列出来）
     private(set) var filterTree: Set<String> = []
     /// 打开的论文标签页（像 Zotero 一样可以同时打开几篇，点标签切换）。只有当前这篇的 PDF 加载在内存里
@@ -231,13 +231,15 @@ final class AppState: ObservableObject {
 
     var visibleRows: [PaperRow] {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        let recent = collectionFilter == "_recent" ? recentIDs : []
         var out = rows.filter { r in
+            if collectionFilter == "_recent", !recent.contains(r.id) { return false }
             if !statusFilter.isEmpty, r.state != statusFilter, !(statusFilter == "partial" && r.state == "run"),
                !(statusFilter == "starred" && r.meta.starred == true) { return false }
             if !tagFilter.isEmpty, !r.meta.tags.contains(tagFilter) { return false }
             if importanceFilter > 0, (r.meta.importance ?? 0) < importanceFilter { return false }
             if collectionFilter == "_none", !(r.meta.collections ?? []).isEmpty { return false }
-            if !collectionFilter.isEmpty, collectionFilter != "_none", (r.meta.collections ?? []).allSatisfy({ !filterTree.contains($0) }) { return false }
+            if !collectionFilter.isEmpty, !collectionFilter.hasPrefix("_"), (r.meta.collections ?? []).allSatisfy({ !filterTree.contains($0) }) { return false }
             return q.isEmpty || r.meta.title.lowercased().contains(q) || r.meta.tags.joined(separator: " ").lowercased().contains(q)
         }
         switch sortKey {
@@ -249,7 +251,14 @@ final class AppState: ObservableObject {
         case "recent": out.sort { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) }
         default: break
         }
+        // 在读：始终按最近打开的先后排
+        if collectionFilter == "_recent" { out.sort { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) } }
         return out
+    }
+
+    /// 最近打开过的几篇（数量在设置 → 阅读里改，默认 10）
+    var recentIDs: Set<String> {
+        Set(rows.filter { ($0.meta.lastOpened ?? 0) > 0 }.sorted { ($0.meta.lastOpened ?? 0) > ($1.meta.lastOpened ?? 0) }.prefix(max(1, config.recentCount)).map(\.id))
     }
 
     // MARK: 当前论文
@@ -695,7 +704,7 @@ final class AppState: ObservableObject {
 
     func organize() {
         guard needModel() else { return }
-        let all = collectionFilter == "_none" ? rows.filter { ($0.meta.collections ?? []).isEmpty }.map(\.id) : rows.map(\.id)
+        let all = collectionFilter == "_recent" ? Array(recentIDs) : collectionFilter == "_none" ? rows.filter { ($0.meta.collections ?? []).isEmpty }.map(\.id) : rows.map(\.id)
         guard !all.isEmpty else { show("没有可以整理的论文"); return }
         let ids = all.filter { !engine.organizing.contains($0) }
         guard !ids.isEmpty else { show("这些论文正在分类中，请稍候"); return }
@@ -862,6 +871,7 @@ final class AppState: ObservableObject {
     func count(in cid: String) -> Int {
         if cid == "" { return rows.count }
         if cid == "_none" { return rows.filter { ($0.meta.collections ?? []).isEmpty }.count }
+        if cid == "_recent" { return recentIDs.count }
         let tree = store.collectionTree(cid)
         return rows.filter { ($0.meta.collections ?? []).contains(where: tree.contains) }.count
     }
@@ -875,7 +885,7 @@ final class AppState: ObservableObject {
 
     func moveCollection(_ id: String, under parent: String?) {
         store.moveCollection(id, under: parent)
-        filterTree = collectionFilter.isEmpty || collectionFilter == "_none" ? [] : store.collectionTree(collectionFilter)
+        filterTree = collectionFilter.isEmpty || collectionFilter.hasPrefix("_") ? [] : store.collectionTree(collectionFilter)
         reloadRows()
     }
 
