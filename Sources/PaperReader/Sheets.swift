@@ -63,7 +63,6 @@ struct ImportSheet: View {
             }
             if mode != "pdf" {
                 Toggle("导入后在后台自动获取全文", isOn: $fetch)
-                Toggle("导入后自动批量带读（会消耗较多 token，建议先试一两篇）", isOn: $run)
                 HStack {
                     Spacer()
                     Button("导入") {
@@ -145,7 +144,7 @@ struct StorageSheet: View {
             let cap = state.config.pdfCapMB
             Text("本地 PDF \(StorageReport.size(report.localPDF))（\(report.count("local")) 篇" + (cap > 0 ? "，上限 \(cap) MB" : "，不限") + "） · 云端 \(StorageReport.size(report.archivedPDF))（\(report.count("archived")) 篇） · 已释放 \(report.count("released")) 篇 · 分析、笔记和全文文字 \(StorageReport.size(report.other))")
                 .font(.callout)
-            Text("分析、笔记、问答和全文文字始终留在本地（很小）。PDF 可以归档到云端或释放，不影响带读、问答和引文核验；打开原文时自动取回。归档位置：\(state.engine.archiveBackend()?.summary ?? "未设置（在设置的「存储」里选择）")")
+            Text("分析、笔记、问答和全文文字始终留在本地（很小）。PDF 可以归档到云端或释放，不影响阅读对话和引文核验；打开原文时自动取回。归档位置：\(state.engine.archiveBackend()?.summary ?? "未设置（在设置的「存储」里选择）")")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Table(report.items, selection: $picked, sortOrder: $order) {
                 TableColumn("论文", value: \.title) { Text($0.title).lineLimit(1) }
@@ -328,9 +327,10 @@ struct DiscoverSheet: View {
                 Picker("", selection: $source) {
                     Text("按需求检索").tag("find")
                     Text("arXiv 每日新论文").tag("daily")
-                    Text("顶级会议与期刊（arXiv 开放获取）").tag("venue")
-                    Text("CVF 官方录用列表").tag("cvf")
-                }.labelsHidden().frame(width: 230)
+                    Text("顶会顶刊").tag("venue")
+                    Text("CVF 录用列表").tag("cvf")
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                .help("按需求检索：AI 联网多轮检索并筛选；arXiv 每日新论文：按分类看最新提交；顶会顶刊：arXiv 上开放获取的顶级会议与期刊论文；CVF 录用列表：CVPR、ICCV 等的官方录用名单")
                 if source == "find" {
                     Spacer()
                 } else if source == "daily" {

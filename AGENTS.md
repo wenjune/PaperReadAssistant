@@ -36,3 +36,6 @@
 - 设置里的文本（阅读边界、阅读记忆）编辑时只改草稿，点「保存」才写入；切换离开时由 `PromptSettings.confirmLeave` 询问。不要做按键即保存，会打断输入。
 - 左侧的固定项：`collectionFilter` 为 "" 全部论文、"_recent" 在读（`AppState.recentIDs`，按 lastOpened 取前 `config.recentCount` 篇）、"_none" 未分类；以 "_" 开头的都不是文件夹，不能拖入、不能改名。空状态统一用 `EmptyState`（PDFPane.swift）。
 - 左侧列表：`AppState.outlineMode` 为真时（全部论文或某个文件夹、没有搜索和筛选）显示成树（`outlineItems`：文件夹 → 子文件夹 → 里面的论文，`expandedFolders` 记住展开的文件夹，默认收起），否则平铺 `visibleRows`。文件夹行是 `FolderRow`，吸顶的上级由 `SidebarView.stickyChain` 根据各行的屏幕位置算出。`locateCurrent()` 展开当前论文的文件夹并滚过去。界面自检 `PAPER_TEST_ACTION=locate`。
+- 个性化设置（研究方向、画像、阅读记忆、开场问题等）存在资料库根目录的 `personal.json`（`Sources/PaperCore/Personal.swift`），`Store.saveConfig` 同时写它、`loadConfig` 以它为准；云端同步上传它和 `usage.json`，拉取时新的为准（`Engine.adoptPersonal`），使用痕迹合并（`Store.mergeUsage`）。新增跟着研究者走的设置时加进 `PersonalSettings`。
+- 检查更新先读 `https://github.com/<仓库>/releases.atom`（`Updater.pickAtom`，测试版靠标题里的"测试版"判断，安装包地址按约定拼），拿不到再用 GitHub 接口。发布标题格式不要改。
+- 论文档案只在打开论文时生成（`AppState.open / paperChanged` 调 `ensureDigest`，`digestTried` 防止失败后反复重试），导入时不生成。

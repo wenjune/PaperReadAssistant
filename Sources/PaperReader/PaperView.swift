@@ -165,12 +165,14 @@ struct ThreadTab: View {
         .background(on ? Color(nsColor: .textBackgroundColor) : Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Color.accentColor.opacity(0.45) : .clear))
         .contentShape(Rectangle())
+        // 双击改名，单击切换
+        .onTapGesture(count: 2) { if let n = askName("重命名对话", thread.title) { state.engine.renameThread(pid, thread.id, n) } }
         .onTapGesture { if !on { state.selectThread(thread.id) } }
         .contextMenu {
             Button("重命名…") { if let n = askName("重命名对话", thread.title) { state.engine.renameThread(pid, thread.id, n) } }
             Button("删除这个对话…", role: .destructive) { state.deleteThread(thread.id) }
         }
-        .help(thread.title)
+        .help(thread.title + "（双击改名，右键可以删除）")
     }
 }
 
@@ -342,6 +344,10 @@ struct NotesTab: View {
             Button { state.send("把这份笔记整理一下：按主题重新组织，合并重复的内容，保留我写的每个想法、疑问、摘录和页码。", thread: t.id, display: "一键整理笔记") } label: { Label("整理笔记", systemImage: "wand.and.stars") }
                 .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).count < 20 || state.engine.activeRun(pid, "ask:\(t.id)") != nil)
                 .help("让 AI 按主题整理这份笔记；结果先给你看，由你决定替换、加入还是放弃")
+            // 按钮不能点时说明原因（不能点的按钮不显示悬停提示）
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).count < 20 {
+                Text(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "还没有笔记，写一些或加入几条回答后可以整理" : "笔记少于 20 个字，再写一些后可以整理").font(.caption2).foregroundStyle(.tertiary)
+            }
             if !(state.detail?.notesList.isEmpty ?? true) {
                 Button("把批注整理进笔记") { state.send("把我的批注按主题整理成读书笔记，并和现有笔记合在一起。", thread: t.id, display: "把批注整理进笔记") }
                     .disabled(state.engine.activeRun(pid, "ask:\(t.id)") != nil)

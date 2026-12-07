@@ -508,11 +508,14 @@ public final class Store: @unchecked Sendable {
             cfg.configVersion = 14
             saveConfig(cfg)
         }
+        // 个性化设置以 personal.json 为准（它随云端同步）；还没有时用 config.json 里的生成一份
+        if let p = personal(), !(p.isBlank && !cfg.personal.isBlank) { cfg.apply(p) } else { savePersonal(from: cfg) }
         return cfg
     }
 
     public func saveConfig(_ cfg: AppConfig) {
         writeJSON(cfg, to: configURL)
+        savePersonal(from: cfg)
     }
 
 }

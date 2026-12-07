@@ -256,6 +256,59 @@ extension Engine {
         }
     }
 
+    /// 以前的翻译记录没有记下位置：按原文在那一页里找回来，补上原文上的标记
+    public func locateTranslations(_ pid: String) {
+        var all = store.translations(pid)
+        guard all.contains(where: { $0.rects == nil }) else { return }
+        var docs: [String: PDFDocument] = [:]
+        func doc(_ layer: String?) -> PDFDocument? {
+            let key = layer ?? ""
+            if let d = docs[key] { return d }
+            let url = layer == "tr" ? store.translatedPDFURL(pid) : store.pdfURL(pid)
+            guard store.fm.fileExists(atPath: url.path), let d = PDFDocument(url: url) else { return nil }
+            docs[key] = d
+            return d
+        }
+        var changed = false
+        for i in all.indices where all[i].rects == nil {
+            guard let d = doc(all[i].layer), let page = d.page(at: all[i].page - 1) else { continue }
+            if let r = Engine.findRects(all[i].text, on: page) { all[i].rects = r; changed = true }
+        }
+        guard changed else { return }
+        store.saveTranslations(pid, all)
+        onPaperChanged?(pid)
+    }
+
+    /// 在一页里找一段文字（忽略空白、换行和大小写的差别），返回每一行的位置
+    public nonisolated static func findRects(_ text: String, on page: PDFPage) -> [[Double]]? {
+        guard let ps = page.string, !ps.isEmpty else { return nil }
+        // 页面文字去掉空白后逐字记下在原文里的位置（UTF-16），方便把找到的范围换算回去
+        var norm: [Character] = [], offs: [Int] = []
+        var off = 0
+        for ch in ps {
+            if !ch.isWhitespace && ch != "-" { norm.append(Character(ch.lowercased())); offs.append(off) }
+            off += ch.utf16.count
+        }
+        let target = text.filter { !$0.isWhitespace && $0 != "-" }.lowercased()
+        guard target.count >= 4 else { return nil }
+        let hay = String(norm)
+        // 先找整段；找不到就找开头的一截定位起点，长度按原文估计
+        var start: Int?, end: Int?
+        if let r = hay.range(of: target) {
+            start = hay.distance(from: hay.startIndex, to: r.lowerBound); end = start! + target.count - 1
+        } else if let r = hay.range(of: String(target.prefix(40))) {
+            start = hay.distance(from: hay.startIndex, to: r.lowerBound); end = min(norm.count - 1, start! + target.count - 1)
+        }
+        guard let s = start, let e = end, s < offs.count, e < offs.count else { return nil }
+        let lastLen = ps.utf16.count - offs[e] >= 1 ? 1 : 0
+        guard let sel = page.selection(for: NSRange(location: offs[s], length: offs[e] - offs[s] + lastLen)) else { return nil }
+        let rects = sel.selectionsByLine().map { l -> [Double] in
+            let b = l.bounds(for: page)
+            return [b.minX, b.minY, b.width, b.height].map { Double($0) }
+        }.filter { $0[2] > 0 && $0[3] > 0 }
+        return rects.isEmpty ? nil : rects
+    }
+
     public func deleteTranslation(_ pid: String, _ id: String) {
         store.saveTranslations(pid, store.translations(pid).filter { $0.id != id })
         onPaperChanged?(pid)

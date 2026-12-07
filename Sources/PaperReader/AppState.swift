@@ -178,6 +178,11 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async { self?.syncBusy(); self?.updateFallbackLine(); if self?.syncLine != self?.engine.syncStatus { self?.syncLine = self?.engine.syncStatus ?? "" } }
         }.store(in: &bag)
         engine.onPaperChanged = { [weak self] pid in self?.paperChanged(pid) }
+        engine.onConfigPulled = { [weak self] cfg in
+            guard let self, self.config != cfg else { return }
+            self.config = cfg
+            self.show("已同步另一台设备上的研究方向、画像和阅读偏好")
+        }
         engine.onRunFinished = { [weak self] run in self?.runFinished(run) }
         reloadRows()
         if let last = UserDefaults.standard.string(forKey: "lastPaper"), rows.contains(where: { $0.id == last }) {
@@ -366,6 +371,8 @@ final class AppState: ObservableObject {
         let saved = UserDefaults.standard.string(forKey: "tab:\(pid)")
         self.tab = tab ?? (AppState.tabs.contains { $0.0 == saved } ? saved! : "read")
         engine.ensureDigest(pid)
+        // 以前的翻译记录补上原文上的标记
+        if store.hasPDF(pid) { DispatchQueue.main.async { [weak self] in self?.engine.locateTranslations(pid) } }
         if showPDF, !store.hasPDF(pid) { ensurePDFForViewing() }
     }
 
@@ -398,7 +405,11 @@ final class AppState: ObservableObject {
 
     func paperChanged(_ pid: String) {
         refreshRow(pid)
-        if pid == currentID { reloadDetail() }
+        if pid == currentID {
+            reloadDetail()
+            // 正在看的论文刚取到全文：生成论文档案（一段话总结）
+            if detail?.hasText == true, detail?.digest.isEmpty == true { engine.ensureDigest(pid) }
+        }
         engine.scheduleSync(pid)
     }
 

@@ -105,7 +105,7 @@ extension Checks {
             let r3 = eng.ask(m3.id, thread: eng.readThreads(m3.id).first!.id, message: "讲了什么？")
             await r3.wait()
             MockLLM.personaFail = false
-            check("身份没生成出来时用通用身份，回答照常完成", r3.status == .done && eng.persona(m3.id).isEmpty && sysOf(MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }).contains("学术论文带读"))
+            check("身份没生成出来时用通用身份，回答照常完成", r3.status == .done && eng.persona(m3.id).isEmpty && sysOf(MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }).contains("熟悉学术研究的阅读助手"))
         }
         // 旧配置：两个学科的研究方向合并成一条
         let old = Store(root: dir.appendingPathComponent("old"))
@@ -304,6 +304,11 @@ extension Checks {
             check("翻译时记下选中的位置（原文上据此画标记），用杂活模型；同一段再翻译不重复记", tn?.rects == [[10, 20, 100, 12]] && wstore.translations("p_wf").count == 1 && MockLLM.seen.allSatisfy { $0.body["model"] as? String != nil })
             await weng.translateSnippet("p_wf", text: "Attention is all you need", page: 1) { _ in }.wait()
             check("重新翻译不带位置时保留原来的位置", wstore.translations("p_wf").first?.rects == [[10, 20, 100, 12]])
+            // 以前的翻译记录没有位置：按原文找回来
+            wstore.writeString("p_wf", "translations.json", "[{\"id\":\"old\",\"text\":\"The dominant sequence transduction\\nmodels are based on complex\",\"translation\":\"旧译文\",\"page\":1,\"time\":1}]")
+            weng.locateTranslations("p_wf")
+            let located = wstore.translations("p_wf").first?.rects ?? []
+            check("以前的翻译记录（换行、空白不同）按原文找回位置，补上标记", !located.isEmpty && located.allSatisfy { $0.count == 4 && $0[2] > 0 }, "\(located)")
             if let doc = PDFDocument(url: wstore.pdfURL("p_wf")), let p0 = doc.page(at: 0) {
                 let bl = PDFLayout.blocks(p0)
                 check("版面分析：一页分成若干段落块，正文段落合并了多行", bl.count >= 5 && bl.contains { $0.text.count > 300 } && bl.allSatisfy { $0.rect.width > 0 }, "\(bl.count)")
@@ -561,6 +566,15 @@ extension Checks {
         check("版本号比较", Updater.isNewer("0.1.10", than: "0.1.9") && Updater.isNewer("v0.2.0", than: "0.1.9") && !Updater.isNewer("0.1.0", than: "0.1.0") && Updater.isNewer("0.2.0", than: "0.2.0-beta.2")
               && Updater.isNewer("0.2.0-beta.10", than: "0.2.0-beta.9") && !Updater.isNewer("0.1.0", than: "0.1.1") && Updater.isNewer("1.0", than: "0.9.9"))
         let rel = #"[{"tag_name":"v0.3.0","name":"0.3.0 测试版","body":"新功能","prerelease":true,"draft":false,"html_url":"https://github.com/x/releases/tag/v0.3.0","assets":[{"name":"PaperReader-0.3.0-arm64.zip","browser_download_url":"https://github.com/x/a.zip","size":12}]},{"tag_name":"v0.2.0","name":"0.2.0","prerelease":false,"draft":false,"html_url":"https://github.com/x/releases/tag/v0.2.0","assets":[]},{"tag_name":"v0.9.0","draft":true,"prerelease":false}]"#
+        let atom = """
+        <feed><entry><link rel="alternate" type="text/html" href="https://github.com/wenjune/PaperReadAssistant/releases/tag/v0.9.8"/><title>0.9.8 测试版</title>
+        <content type="html">&lt;ul&gt;&lt;li&gt;新功能 A&lt;/li&gt;&lt;/ul&gt;</content></entry>
+        <entry><link rel="alternate" type="text/html" href="https://github.com/wenjune/PaperReadAssistant/releases/tag/v0.9.5"/><title>0.9.5</title><content type="html">旧的</content></entry></feed>
+        """
+        let ak = Updater.pickAtom(Data(atom.utf8), current: "0.9.6", includePrerelease: true)
+        check("检查更新走发布页的 Atom 订阅（没有查询次数限制）：版本、说明、安装包地址、测试版", ak?.version == "0.9.8" && ak?.prerelease == true && ak?.notes == "- 新功能 A"
+              && ak?.asset?.absoluteString == "https://github.com/wenjune/PaperReadAssistant/releases/download/v0.9.8/PaperReader-0.9.8-arm64.zip"
+              && Updater.pickAtom(Data(atom.utf8), current: "0.9.6", includePrerelease: false) == nil, "\(String(describing: ak))")
         let pk = Updater.pick(Data(rel.utf8), current: "0.1.0", includePrerelease: true)
         check("挑出最新的一版（草稿不算），带上说明和安装包", pk?.version == "0.3.0" && pk?.prerelease == true && pk?.notes == "新功能" && pk?.asset?.absoluteString == "https://github.com/x/a.zip")
         check("不接收测试版时跳过测试版；已经是最新时没有更新", Updater.pick(Data(rel.utf8), current: "0.1.0", includePrerelease: false)?.version == "0.2.0" && Updater.pick(Data(rel.utf8), current: "0.3.0", includePrerelease: true) == nil)
@@ -618,6 +632,28 @@ extension Checks {
             await rmB()
             await ea.syncAll()
             check("一台设备删除，另一台同步后也删除", sa.meta("p_x") == nil)
+            // 个性化设置和使用痕迹跟着研究者走
+            var ca = ea.config
+            ca.focus = "城市三维重建"; ca.readingMemory = "- 先讲直觉再讲公式"
+            ca.roles["strong"] = RoleConfig(provider: "pa", model: "只在 A 上的模型")
+            ea.config = ca; sa.saveConfig(ca)
+            sa.logUsage("question", "A 问过的问题")
+            await ea.syncAll()
+            var pulled: AppConfig?
+            eb.onConfigPulled = { pulled = $0 }
+            await eb.syncAll()
+            check("另一台设备同步后用上研究方向和阅读偏好，使用痕迹合并；模型等本机设置不跟着变", eb.config.focus == "城市三维重建" && eb.config.readingMemory == "- 先讲直觉再讲公式" && pulled != nil
+                  && sb.usage().contains { $0.text == "A 问过的问题" } && eb.config.roles["strong"]?.model != "只在 A 上的模型")
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            var cb = eb.config
+            cb.readingMemory = "- B 上改过的偏好"
+            eb.config = cb; sb.saveConfig(cb)
+            await eb.syncAll()
+            await ea.syncAll()
+            check("在另一台设备上改过，原来的设备同步后也变成新的", ea.config.readingMemory == "- B 上改过的偏好" && sa.personal()?.readingMemory == "- B 上改过的偏好")
+            let (sc, ec) = device("c")
+            await ec.syncAll()
+            check("新装的设备（什么都没填）同步后直接用云端的设置，不会用空白覆盖", ec.config.focus == "城市三维重建" && (sc.personal()?.focus ?? "") == "城市三维重建")
             MockLLM.files = [:]
         }
 

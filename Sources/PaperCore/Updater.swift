@@ -65,7 +65,46 @@ public enum Updater {
         return best
     }
 
+    /// 解析发布页的 Atom 订阅（https://github.com/<仓库>/releases.atom）。它不走 GitHub 的接口，没有每小时 60 次的查询限制。
+    /// 测试版的标题带"测试版"；安装包地址按发布约定拼出来
+    public static func pickAtom(_ data: Data, current: String, includePrerelease: Bool) -> Release? {
+        guard let xml = String(data: data, encoding: .utf8) else { return nil }
+        func unescape(_ t: String) -> String {
+            t.replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">").replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&#39;", with: "'").replacingOccurrences(of: "&amp;", with: "&")
+        }
+        /// 发布说明：HTML 转成纯文本，列表项前面加"- "
+        func plain(_ html: String) -> String {
+            var t = unescape(html)
+            t = t.replacingOccurrences(of: "<li>", with: "- ").replacingOccurrences(of: "</p>", with: "\n").replacingOccurrences(of: "<br>", with: "\n")
+            t = Rx(#"<[^>]+>"#).replace(t, "")
+            return unescape(t).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var best: Release?
+        for entry in xml.components(separatedBy: "<entry>").dropFirst() {
+            guard let tag = Rx(#"/releases/tag/([^"]+)""#).groups(entry)?[1] else { continue }
+            let title = Rx(#"<title>([^<]*)</title>"#).groups(entry)?[1].map(unescape) ?? tag
+            let pre = title.contains("测试版") || title.lowercased().contains("beta")
+            if pre, !includePrerelease { continue }
+            let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+            guard isNewer(version, than: current) else { continue }
+            if let b = best, !isNewer(version, than: b.version) { continue }
+            let notes = entry.range(of: "<content type=\"html\">").flatMap { r in entry[r.upperBound...].range(of: "</content>").map { plain(String(entry[r.upperBound..<$0.lowerBound])) } } ?? ""
+            best = Release(version: version, tag: tag, name: title, notes: notes, prerelease: pre,
+                           page: URL(string: "https://github.com/\(repo)/releases/tag/\(tag)") ?? releasesPage,
+                           asset: URL(string: "https://github.com/\(repo)/releases/download/\(tag)/PaperReader-\(version)-arm64.zip"), assetSize: 0)
+        }
+        return best
+    }
+
+    /// 先查发布页的 Atom 订阅（没有查询次数限制），拿不到再用 GitHub 接口
     public static func check(includePrerelease: Bool, session: URLSession = .shared) async throws -> Release? {
+        var feed = URLRequest(url: URL(string: "https://github.com/\(repo)/releases.atom")!)
+        feed.timeoutInterval = 20
+        feed.cachePolicy = .reloadIgnoringLocalCacheData
+        if let (data, resp) = try? await session.data(for: feed), (resp as? HTTPURLResponse)?.statusCode == 200, String(data: data, encoding: .utf8)?.contains("<feed") == true {
+            return pickAtom(data, current: currentVersion, includePrerelease: includePrerelease)
+        }
         var req = URLRequest(url: URL(string: "\(apiBase)/repos/\(repo)/releases?per_page=20")!)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.timeoutInterval = 20

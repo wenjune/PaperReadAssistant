@@ -314,7 +314,8 @@ enum MarkdownRenderer {
     }
 
     /// 问答记录：研究者的消息在右侧、带底色的气泡里；AI 的回答在左侧，上面一行小字标明模型，下面一行是操作。width 是文字区域的宽度
-    static func renderChat(_ msgs: [ChatMsg], live: String?, liveNote: String, pages: PaperPages?, dir: URL, size: CGFloat = 14, actions: Bool = false, width: CGFloat = 700) -> NSAttributedString {
+    /// continuing：接在前面已经排好的记录后面（第一条消息前也要留出轮次间距）
+    static func renderChat(_ msgs: [ChatMsg], live: String?, liveNote: String, pages: PaperPages?, dir: URL, size: CGFloat = 14, actions: Bool = false, width: CGFloat = 700, continuing: Bool = false) -> NSAttributedString {
         let out = NSMutableAttributedString()
         let small = font(size - 3)
         func spacer(_ h: CGFloat) {
@@ -372,7 +373,7 @@ enum MarkdownRenderer {
         }
         for (i, m) in msgs.enumerated() {
             if m.role == "user" {
-                if i > 0 { spacer(22) }
+                if i > 0 || continuing { spacer(22) }
                 userBubble(m)
                 spacer(14)
                 continue

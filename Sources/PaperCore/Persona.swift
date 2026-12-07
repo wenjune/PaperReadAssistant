@@ -26,7 +26,7 @@ struct ReadingPlan: Codable {
 }
 
 extension Engine {
-    static let fallbackPersona = "**身份**：学术论文带读，按论文实际的论证和材料解释。"
+    static let fallbackPersona = "**身份**：熟悉学术研究的阅读助手，按论文实际的论证和材料解释。"
 
     public func persona(_ pid: String) -> String {
         store.readString(pid, "persona.md").trimmingCharacters(in: .whitespacesAndNewlines)

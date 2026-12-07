@@ -162,6 +162,12 @@ struct MarkdownView: NSViewRepresentable {
         guard fresh || c.source != source || c.hadPages != (pages != nil) else { return }
         c.source = source
         c.hadPages = pages != nil
+        // 正在生成回答时最多每 0.2 秒重排一次，长对话不卡
+        if !fresh, case let .chat(_, live, _, _) = source, live != nil {
+            c.throttledRerender()
+            return
+        }
+        c.pending?.cancel(); c.pending = nil
         c.rerender(scrollToTop: fresh)
     }
 
@@ -174,6 +180,19 @@ struct MarkdownView: NSViewRepresentable {
         var revealed = Set<Int>()
         /// 上次渲染问答时的文字宽度：窗口宽度变了要重排，气泡才贴着右边
         var renderedWidth: CGFloat = 0
+        /// 生成回答时：之前的记录排一次就缓存起来，只重排正在生成的那条
+        var historyKey = ""
+        var history: NSAttributedString?
+        var lastRender = Date.distantPast
+        var pending: DispatchWorkItem?
+
+        func throttledRerender() {
+            guard pending == nil else { return }
+            let wait = max(0, 0.2 - Date().timeIntervalSince(lastRender))
+            let w = DispatchWorkItem { [weak self] in self?.pending = nil; self?.rerender(scrollToTop: false) }
+            pending = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: w)
+        }
 
         func rerender(scrollToTop: Bool) {
             guard let tv, let parent, let scroll = tv.enclosingScrollView else { return }
@@ -189,7 +208,20 @@ struct MarkdownView: NSViewRepresentable {
                 streaming = live != nil
                 let w = (tv.textContainer?.size.width ?? 700) - 2 * (tv.textContainer?.lineFragmentPadding ?? 5)
                 renderedWidth = w
-                text = MarkdownRenderer.renderChat(msgs, live: live, liveNote: note, pages: parent.pages, dir: dir, actions: parent.onAction != nil, width: w)
+                if let live {
+                    let key = "\(msgs.count)|\(msgs.last?.id ?? "")|\(msgs.last?.content.count ?? 0)|\(Int(w))|\(parent.pages != nil)"
+                    if key != historyKey || history == nil {
+                        history = MarkdownRenderer.renderChat(Array(msgs.dropLast()), live: nil, liveNote: "", pages: parent.pages, dir: dir, actions: parent.onAction != nil, width: w)
+                        historyKey = key
+                    }
+                    let m = NSMutableAttributedString(attributedString: history ?? NSAttributedString())
+                    m.append(MarkdownRenderer.renderChat(msgs.suffix(1).map { $0 }, live: live, liveNote: note, pages: parent.pages, dir: dir, actions: false, width: w, continuing: !msgs.dropLast().isEmpty))
+                    text = m
+                } else {
+                    history = nil; historyKey = ""
+                    text = MarkdownRenderer.renderChat(msgs, live: live, liveNote: note, pages: parent.pages, dir: dir, actions: parent.onAction != nil, width: w)
+                }
+                lastRender = Date()
             }
             tv.textStorage?.setAttributedString(text)
             if scrollToTop, !isChat {

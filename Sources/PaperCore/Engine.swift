@@ -55,6 +55,10 @@ public final class Engine: ObservableObject {
 
     /// 论文的内容变了（全文、分析、聊天记录），界面据此刷新
     public var onPaperChanged: ((String) -> Void)?
+    /// 这次运行里已经自动生成过（或试过）论文档案的论文
+    var digestTried = Set<String>()
+    /// 从云端采用了别的设备的个性化设置
+    public var onConfigPulled: ((AppConfig) -> Void)?
     public var onRunFinished: ((LiveRun) -> Void)?
     /// OpenReview 需要过人机验证，由界面层用内置浏览器实现后注入
     public var openReviewFetch: ((_ forumID: String, _ wantPDF: Bool, _ log: @escaping @MainActor (String) -> Void) async throws -> OpenReviewPayload)?
@@ -249,9 +253,8 @@ public final class Engine: ObservableObject {
             m.archiveTarget = nil
         }
         pagesCache.removeAll { $0.id == pid }
-        // 换了全文：旧的论文档案作废；稍后自动生成新的（一段话总结、章节、图表）
-        if replacing { try? store.fm.removeItem(at: store.paperDir(pid).appendingPathComponent("digest.md")) }
-        Task { @MainActor [weak self] in try? await Task.sleep(nanoseconds: 1_500_000_000); self?.ensureDigest(pid) }
+        // 换了全文：旧的论文档案作废，下次打开这篇论文时重新生成（不在导入时生成：批量导入时会产生大量调用）
+        if replacing { try? store.fm.removeItem(at: store.paperDir(pid).appendingPathComponent("digest.md")); digestTried.remove(pid) }
         onPaperChanged?(pid)
         return info
     }

@@ -273,6 +273,16 @@ extension Checks {
         m2.tags = ["测试"]
         store.upsert([m2])
         _ = try? await eng.ingest(m2.id, data: pdf, source: "测试")
+        try? await Task.sleep(nanoseconds: 1_800_000_000)
+        check("导入时不自动生成论文档案（打开时才生成，批量导入不会产生大量调用）", store.digest(m2.id).isEmpty && eng.activeRun(m2.id, "digest") == nil)
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
+        eng.config = cfg
+        eng.ensureDigest(m2.id)
+        await eng.activeRun(m2.id, "digest")?.wait()
+        eng.ensureDigest(m2.id)
+        check("自动生成失败后，这次运行里不再自动重试", eng.activeRun(m2.id, "digest") == nil && store.digest(m2.id).isEmpty)
+        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
+        eng.config = cfg
         let md = eng.exportMarkdown(m.id)
         check("导出 Markdown 含笔记和各个对话", md.contains("# 我的笔记") && md.contains("核心方法是什么") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")

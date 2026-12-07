@@ -148,7 +148,9 @@ extension Engine {
         var st = syncState()
         var done = st.files[Engine.sharedKey] ?? [:]
         var local: [String: SyncFile] = [:]
-        if let f = Engine.scan(store.root, descend: false)["library.json"] { local["library.json"] = f }
+        let rootFiles = Engine.scan(store.root, descend: false)
+        // 论文列表，以及跟着研究者走的个性化设置和使用痕迹
+        for name in ["library.json", "personal.json", "usage.json"] { if let f = rootFiles[name] { local[name] = f } }
         for (sub, dir) in [("prompts", store.userPromptsDir)] {
             for (rel, f) in Engine.scan(dir) { local[sub + "/" + rel] = f }
         }
@@ -359,6 +361,8 @@ extension Engine {
         }
         saveSync(st)
         try? store.fm.removeItem(at: tmp)
+        // 换了电脑：研究方向、画像、阅读偏好跟着回来
+        if let p = store.personal() { adoptPersonal(p, force: true) }
         return lib.order.count
     }
 

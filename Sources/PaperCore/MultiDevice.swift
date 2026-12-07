@@ -82,6 +82,9 @@ extension Engine {
             }
             if changed { store.saveLibrary(lib) }
         }
+        // 个性化设置：新的为准；使用痕迹：两边合并
+        if let rp = await remoteJSON(backend, "personal.json", PersonalSettings.self), target == syncTarget { adoptPersonal(rp) }
+        if let ru = await remoteJSON(backend, "usage.json", [UsageEvent].self), target == syncTarget { _ = store.mergeUsage(ru) }
         // 提示词定制：新的为准
         if let rc = await remoteJSON(backend, "prompts/custom.json", PromptCustom.self), target == syncTarget, rc.updated > prompts.custom().updated {
             store.writeJSON(rc, to: prompts.customURL)

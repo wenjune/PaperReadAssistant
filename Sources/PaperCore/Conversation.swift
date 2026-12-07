@@ -194,9 +194,10 @@ extension Engine {
         onPaperChanged?(pid)
     }
 
-    /// 有全文、还没有档案时生成一次（打开论文、取到全文之后调用）
+    /// 正在看的论文有全文、还没有档案时生成一次。只对打开的论文做；同一次运行里失败过就不再自动重试（可以在标题下面手动生成）
     public func ensureDigest(_ pid: String) {
-        guard config.isConfigured, store.hasText(pid), store.digest(pid).isEmpty, activeRun(pid, "digest") == nil else { return }
+        guard config.isConfigured, !digestTried.contains(pid), store.hasText(pid), store.digest(pid).isEmpty, activeRun(pid, "digest") == nil else { return }
+        digestTried.insert(pid)
         makeDigest(pid)
     }
 
