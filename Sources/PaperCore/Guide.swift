@@ -50,12 +50,10 @@ extension Store {
 
 /// 阅读记忆：一个文本框，记研究者读论文时较上层的偏好。AI 每天根据使用痕迹更新一次，也可以手动更新；研究者可以直接改
 extension Engine {
-    /// 给模型看的材料：研究方向、画像、文件夹、最近的问题、加入笔记的内容、笔记和批注，以及现在的阅读记忆
+    /// 给模型看的材料：文件夹、最近的问题、加入笔记的内容、解释过的概念、笔记和批注，以及现在的阅读记忆
     public func memoryMaterial() -> String {
         var parts: [String] = []
-        let focus = config.focus.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !focus.isEmpty { parts.append("研究方向：\(focus.prefix(1000))") }
-        for p in config.profiles where !p.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { parts.append("研究画像「\(p.name)」：\n\(p.text.prefix(800))") }
+        // 研究方向和画像每次回答都会单独带上，这里只给使用痕迹，免得模型把它们抄进阅读记忆
         let folders = store.collections().map { store.collectionPath($0.id) }
         if !folders.isEmpty { parts.append("资料库的文件夹：" + folders.prefix(30).joined(separator: "、")) }
         let labels = ["question": "研究者发的问题", "saved": "研究者加入笔记的内容", "explain": "研究者要求解释的概念", "rewrite": "研究者的改写要求"]

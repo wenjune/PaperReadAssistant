@@ -415,7 +415,7 @@ extension Checks {
             wstore.writeString("p_wf", "notes.md", "研究者读完方法后认为取样过程需要解释。")
             wstore.updateMeta("p_wf") { $0.lastOpened = Date().timeIntervalSince1970 }
             let gm = weng.memoryMaterial()
-            check("阅读记忆的材料：研究方向、问题、加入笔记的内容、解释过的概念、笔记，以及现在的阅读记忆", gm.contains("建筑三维重建") && gm.contains("样本怎么选的") && gm.contains("位置编码那段回答") && gm.contains("Self-Attention")
+            check("阅读记忆的材料：问题、加入笔记的内容、解释过的概念、笔记，以及现在的阅读记忆（研究方向另外带，不重复）", !gm.contains("建筑三维重建") && gm.contains("样本怎么选的") && gm.contains("位置编码那段回答") && gm.contains("Self-Attention")
                   && gm.contains("取样过程需要解释") && gm.contains("我自己写的：先讲直觉"))
             check("有新的使用痕迹、超过一天没更新时到期", weng.memoryHasNews && weng.memoryDue)
             var memText = ""

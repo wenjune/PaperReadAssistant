@@ -276,7 +276,8 @@ final class AppState: ObservableObject {
             engine.touch(pid)
             let threads = engine.readThreads(pid)
             let saved = UserDefaults.standard.string(forKey: "thread:\(pid)")
-            currentThread = threads.contains { $0.id == saved } ? saved! : threads.last?.id ?? ""
+            // 默认回到上次看的对话；没有记录时用最近有内容的那个
+            currentThread = threads.contains { $0.id == saved } ? saved! : (threads.last { !$0.messages.isEmpty } ?? threads.last)?.id ?? ""
         }
         reloadDetail()
         let saved = UserDefaults.standard.string(forKey: "tab:\(pid)")

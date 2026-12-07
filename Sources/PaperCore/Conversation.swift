@@ -371,7 +371,8 @@ extension Engine {
                 }
                 title = t.title
             }
-            if !message.isEmpty { self.store.logUsage("question", message, paper: pid) }
+            // 只记研究者自己打的问题；按钮发出的固定要求（一键整理、解释概念等）不算 TA 的偏好
+            if !message.isEmpty, display == nil { self.store.logUsage("question", message, paper: pid) }
             self.afterAnswer(pid, tid, source: kind == "notes" ? "笔记" : kind == "links" ? "关联" : title, question: shown, answer: answer)
         }
     }

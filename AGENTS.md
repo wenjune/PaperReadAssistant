@@ -10,13 +10,13 @@
 - `devtool --caps`（不读钥匙串）列出各用途的模型支持哪些思考强度、实际发什么；`--caps --keys` 再向服务商的模型列表接口确认；`--probe <用途>` 逐档发极短的请求看服务端接受哪些档位；`--vision` 给读论文和对话的模型各发一张小图，看能不能读图。模型能力的内置摘录在 `Sources/PaperCore/ModelCaps.swift`，新增模型时按官方文档补充。
 - API Key 由 `FileSecrets` 存在 `~/Library/Application Support/com.wenjune.paperreader/secrets.json`（0600）。第一次运行时会从旧的钥匙串条目迁移一次（这一次可能弹授权窗口），之后不再访问钥匙串。`devtool --live / --ask / --dig / --find / --quota / --caps --keys / --probe` 读的也是这个文件。
 - 代码注释和界面文案用中文。
-- 模型有三个用途，外加备用：读论文（roles["strong"]，最好的模型：带读各步、阅读身份、多篇对比、整理批注、思维导图）、对话（roles["chat"]，可空：问答、深挖、图表讲解、单条批注总结）、杂活（roles["util"]，可空：翻译、找论文和筛选、AI 分类、来源识别、整理关联、找全文、引文修正、追问建议；没配时用对话模型，再没有就用读论文模型的最低思考强度）。备用（roles["backup"]）在额度用尽时自动切换、恢复后切回，见 `Engine.call`。fast、vision 由 `AppConfig.role(_:)` 推出来。新增的模型调用按这个分工选 role，不要默认用 strong。
+- 模型：论文阅读（roles["strong"]，最好的模型：三个对话框、图表讲解、论文档案、阅读记忆、阅读身份）、杂活（roles["util"]，可空：翻译、找论文和筛选、AI 分类、来源识别、整理关联、找全文、追问建议和论文日志、压缩长对话；没配时用论文阅读模型的最低思考强度），外加备用（roles["backup"]，额度用尽时自动切换、恢复后切回，见 `Engine.call`）。以前的"对话"模型已合并，`role("chat")` 返回论文阅读模型。新增的模型调用按这个分工选 role。
 - 云端同步在 `Sources/PaperCore/CloudSync.swift`：同步记录在资料库的 `.sync/state.json`（上传过的文件的大小和修改时间、只在云端的论文），云端结构和本地资料库一致。对论文发起任何任务前，`Engine.start` 会先 `ensureLocal` 把只在云端的论文取回。`devtool --sync` 用真实配置同步并下载回来比对（不删本地文件）；devtool 不读 App 的资料库位置设置，要用 `PAPER_DATA_DIR` 指定，否则会用默认位置。
 - 版本号在 `VERSION`，构建时写进 Info.plist；发布用 `./release.sh`（测试版）或 `./release.sh --stable`，更新说明写在 `CHANGELOG.md`。App 内更新逻辑在 `Sources/PaperCore/Updater.swift`：查 GitHub Releases，下载 `PaperReader-<版本>-arm64.zip`，核对 Bundle ID 和版本号后用脚本替换并重启。安装包文件名必须保持这个格式。
 - CI：`.github/workflows/ci.yml`，每次推送到 main 都会下载测试 PDF、跑 `swift run devtool` 和 `./build.sh`。
 - 签名：本机钥匙串里有自签名证书"PaperReader Local Signing"时，`build.sh` 默认用它签名（每次构建身份一致）；证书备份在 `~/Library/Application Support/com.wenjune.paperreader/signing/`。App 内更新会核对新版本是同一个证书签的。
 - 模型调用超过 `LLMClient.idleLimit`（180 秒）没有任何数据就当作卡住，只重试一次，之后交给备用模型。
-- 带读只有速读（brief）和精读（deep）。研究者可为单篇论文指定目的，目的影响例子、证据和篇幅的取舍。精读按设置先找证据、再分组撰写、最后核对。退役模块移到论文目录的 `history/旧版带读`。
+- 论文阅读以对话进行，逻辑在 `Sources/PaperCore/Conversation.swift`：`ChatThread`（papers/<id>/threads.json，kind 是 read / notes / links，旧的 chat.json 第一次读到时迁移成"对话 1"）、`Engine.ask`（拼上下文并调用）、`afterAnswer`（杂活模型写论文日志 log.json 和追问建议）、`compactIfNeeded`（超过 16 条时把较早的压缩成摘要）、`buildDigest / ensureDigest`（论文档案 digest.md，一段话总结写进 summary.txt）、`relevantPages`（按需取页）。上下文顺序是固定前缀（系统提示词 + 读者信息 + 阅读边界 → 论文信息、档案、全文）在前，日志、任务、材料、问题在后，保证同一篇论文的对话能命中提示词缓存；Anthropic 协议在前两条加 cache_control（`LLMMessage.cache`），命中数记在 `Usage.cached`。笔记对话里模型把新笔记放在 <新笔记> 标签里，存成 `ChatMsg.proposal`，由研究者替换 / 加入 / 放弃。速读、精读、逐点深挖、思维导图、词云、多篇对比都已删除；旧的分析稿启动时由 `Store.cleanRetiredAnalyses` 清掉。`devtool --live [论文id片段]` 生成论文档案，`devtool --ask [论文id片段] 问题…`（加 LIVE_NOTES=1、LIVE_LINKS=1 同时测笔记和关联对话）用真实配置实测。
 - PDF 相关在 `Sources/PaperCore/Translate.swift`：`PDFLayout`（分段、译文排版、文字层）、选中翻译和翻译笔记（translations.json）、全文翻译（paper.translated.pdf）、扫描件加文字层（原文件留作 paper.orig.pdf）、研究画像。`devtool --layout-demo <in.pdf> <out.pdf>` 不调模型检查译文排版。
 - 选中文字的操作条是 `FloatingBar`（自己的 NSPanel，屏幕坐标定位）。自检：`PAPER_TEST_ANNOT=drag` 用真实的事件流程模拟拖选并打印面板位置（自检不要移动窗口：窗口位置和用户正在用的 App 共用记录）。
 - AI 整理和拖入 PDF 的识别在 `Sources/PaperCore/Organize.swift`：建议记在 `PaperMeta.suggest`，接受时才移动（`Store.acceptSuggestion`）；改名建议在 `Library.renames`。`Engine.classifyAttachment` 判断拖到条目上的 PDF 是原文、译文还是别的论文。
@@ -24,11 +24,10 @@
 - 窗口最小高度：系统按内容的最小宽度计算窗口的最小高度。侧边栏、原文栏里不在滚动区域内的文字不要用 `fixedSize(horizontal: false, vertical: true)`，要给 `lineLimit`，否则文字按极窄的宽度折行，窗口的最小高度会超过屏幕。排查用 `PAPER_TEST_LAYOUT=1`（打印窗口的最小内容尺寸和每一栏想要的高度），配合 `PAPER_TEST_FALLBACK=1`（显示备用模型提示）、`PAPER_TEST_FULLSCREEN=1|exit`、`PAPER_TEST_ZOOM=1`、`PAPER_TEST_OVERSIZE=1`。自检退出时会把窗口位置的偏好设置原样写回（`SelfTest`），不改动研究者自己的窗口。
 - 用真实配置排查：`PAPER_DATA_DIR=<资料库副本> devtool --organize [论文id]` 跑一次 AI 整理并打印模型的原始回复；`devtool --fetch <论文id>` 试一次获取全文并打印每一步。会改动 PAPER_DATA_DIR 指向的资料库，所以要指向副本。
 - 获取全文的顺序（`Engine.ensureText`）：原始链接 → arXiv 同名预印本 → OpenAlex 的其他开放获取位置（`Fetcher.openAlexLocations`）和论文自己的介绍页 → 联网搜索。`Fetcher.resolvePDF` 遇到网页会从里面找 PDF（citation_pdf_url、普通链接、DSpace 接口）。
-- 提示词分层：`_system.md` 定义证据、归属和工具输出约定。阅读计划、研究画像、当次目标、手写要求与 AI 偏好是本次调用的资料。步骤提示词定义任务结构，默认表达偏好在 `_rules.md`。保持可点的原文页码。速读不做复核。
-- 关系图、推荐、思维导图、词云的逻辑在 `Sources/PaperCore/Links.swift`（`PaperLinks` 存在论文文件夹的 links.json，`Relations.graph / readNext / layout`，`Outline` 解析大纲、排版、导出 draw.io，`WordCloud.terms`），界面在 `Sources/PaperReader/RelationViews.swift`（Canvas 原生绘制，不用网页）。思维导图存成 mindmap.md（Markdown 大纲）。界面自检：`PAPER_TAB=links`、`PAPER_LINKS_MODE=1`（关系图）、`PAPER_TAB=notes PAPER_NOTES_MODE=1|2`（思维导图、词云）、`PAPER_SHOW_GRAPH=1`（关系图谱窗口）。`devtool --links [论文id片段]` 用真实配置整理关联并生成思维导图。
-- 阅读记忆在 `Sources/PaperCore/Guide.swift`。手写要求和四类 AI 偏好按画像 ID 持久化到资料库的 `config.json`。旧指引迁入通用的手写要求。问答和笔记只在用户选择相应资料和论文后纳入总结，助手推荐的追问独立存储。
+- 提示词分层：`_system.md`（材料怎么用、准确性、表达）→ `readingContext`（阅读身份、研究方向、画像、阅读记忆，并说明背景不能缩小回答范围）→ 阅读边界（`_rules.md` 是默认条目，研究者的修改按条目三方合并）→ 各对话框的任务（`_ask.md`、`_ask_notes.md`、`_ask_links.md`）。研究者能改的只有阅读记忆和阅读边界，其余提示词只读。
+- 关系图和推荐的逻辑在 `Sources/PaperCore/Links.swift`（`PaperLinks` 存在 links.json，`Relations.graph / readNext / layout`），关联对话里的解释是 `Engine.explainInLinks`（发到 links 对话）。界面在 `Sources/PaperReader/RelationViews.swift`。
+- 阅读记忆在 `Sources/PaperCore/Guide.swift`：一个文本框 `config.readingMemory`，`memoryMaterial()` 只汇总使用痕迹（usage.json 里研究者自己打的问题、加入笔记的内容、解释过的概念，以及笔记、批注、文件夹；研究方向和画像不放进去，免得被抄进记忆），`updateMemory` 用论文阅读模型更新，`tidyMemory` 截到 6 条、约 300 字。`AppState.checkMemory` 每天自动更新一次。按钮发出的固定要求（一键整理、解释概念）不记成问题。`devtool --guide` 实测。
 - 文件夹嵌套：`PaperCollection.parent`，`Store.collectionPath / collectionTree / collectionOutline / collection(path:) / moveCollection`。AI 分类的建议是完整路径。
-- 解释和整理笔记在 `Links.swift` 末尾：`Engine.explain`（结果存进 links.json 的 explains 并追加到 notes.md）、`tidyNotes / undoTidy`（备份在 notes.bak.md）。
 - 来源清单：`Finder.sources`，`config.sourcesOff` 是关掉的；`Finder.applySources` 筛检索式并补中文来源；`Finder.entryOnly` 判断只有题录的站点。
 - 图片 PDF 加文字层：`Engine.autoTextLayer`（原文和译文都检查，`needsTextLayer` 判断一半以上的页没有文字才处理）。
 - 提示词只有"修改"一种操作（`custom.json` 的 edits）；以前的 adds 在启动时由 `PromptLibrary.mergeAdds()` 合并进提示词和阅读边界。多篇对比已删除。
