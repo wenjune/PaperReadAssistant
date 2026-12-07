@@ -344,34 +344,29 @@ struct PDFKitView: NSViewRepresentable {
                     added.append(a)
                 }
             }
-            // 翻译过的文字：和高亮、下划线区分开——青色虚线框住每一行，第一行前面挂一个「译」字小标签，点框或标签都能再看译文
+            // 翻译过的文字：和高亮、下划线区分开——柔和的蓝紫色细虚线框住每一行，起点左上角挂一个半透明的「译」字小标签；点框或标签都能再看译文
+            let ink = NSColor(srgbRed: 0.36, green: 0.40, blue: 0.72, alpha: 1)
             for t in shownTrans {
                 guard let page = doc.page(at: t.page - 1) else { continue }
                 let lines = (t.rects ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
                 for r in lines {
                     let a = PDFAnnotation(bounds: r.insetBy(dx: -1.5, dy: -1), forType: .square, withProperties: nil)
-                    a.color = NSColor.systemTeal
-                    a.interiorColor = NSColor.systemTeal.withAlphaComponent(0.08)
+                    a.color = ink.withAlphaComponent(0.55)
+                    a.interiorColor = ink.withAlphaComponent(0.04)
                     let b = PDFBorder()
-                    b.lineWidth = 1
+                    b.lineWidth = 0.8
                     b.style = .dashed
-                    b.dashPattern = [3, 2]
+                    b.dashPattern = [2.5, 2]
                     a.border = b
                     a.userName = "tr:" + t.id
                     page.addAnnotation(a)
                     added.append(a)
                 }
                 if let first = lines.max(by: { $0.maxY < $1.maxY }) {
-                    let h = max(11, min(first.height + 2, 14))
-                    let tag = PDFAnnotation(bounds: CGRect(x: first.minX - h - 4, y: first.midY - h / 2, width: h + 2, height: h), forType: .freeText, withProperties: nil)
-                    tag.contents = "译"
-                    tag.font = NSFont.boldSystemFont(ofSize: h * 0.72)
-                    tag.fontColor = .white
-                    tag.color = NSColor.systemTeal
-                    tag.alignment = .center
-                    let nb = PDFBorder()
-                    nb.lineWidth = 0
-                    tag.border = nb
+                    // 起点的左上方，不压住正文
+                    let h: CGFloat = 9, w: CGFloat = 11
+                    let tag = TransBadge(bounds: CGRect(x: first.minX - 2, y: first.maxY + 0.5, width: w, height: h), forType: .square, withProperties: nil)
+                    tag.ink = ink
                     tag.userName = "tr:" + t.id
                     page.addAnnotation(tag)
                     added.append(tag)
@@ -837,6 +832,25 @@ struct AnnotTools: View {
     }
 }
 
+
+/// 翻译标记的小标签：半透明的圆角底，中间一个「译」字。自己画，不用 PDF 自带的文字注释（字形会糊）
+final class TransBadge: PDFAnnotation {
+    var ink: NSColor = .systemIndigo
+
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        let r = bounds
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        let path = NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5)
+        ink.withAlphaComponent(0.62).setFill()
+        path.fill()
+        let font = NSFont.systemFont(ofSize: r.height * 0.78, weight: .semibold)
+        let text = NSAttributedString(string: "译", attributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.95)])
+        let size = text.size()
+        text.draw(at: CGPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2 + font.descender * 0.15))
+        NSGraphicsContext.restoreGraphicsState()
+    }
+}
 
 /// 点原文上的翻译标记后显示：原文、译文，以及加入笔记、复制、删除标记
 struct TransPopover: View {
