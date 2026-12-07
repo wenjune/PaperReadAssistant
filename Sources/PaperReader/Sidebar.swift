@@ -84,7 +84,8 @@ struct SidebarView: View {
                             if let f = it.folder {
                                 FolderRow(id: f.id, name: f.name, depth: it.depth, inTree: true, canExpand: state.count(in: f.id) > 0 || state.collections.contains { $0.parent == f.id })
                             } else if let r = it.row {
-                                paperRow(r).padding(.leading, CGFloat(it.depth) * 16 + (it.depth > 0 || !it.ancestors.isEmpty ? 24 : 0))
+                                // 论文和所在文件夹的名字对齐；层级很深时最多缩进 3 层，留出宽度给标题
+                                paperRow(r).padding(.leading, it.ancestors.isEmpty && state.collectionFilter.isEmpty ? 0 : CGFloat(min(it.depth, 3)) * 16 + 8)
                             }
                         }
                         .id(it.id)
@@ -618,12 +619,19 @@ struct VenueLine: View {
 
     var body: some View {
         if let v = meta.venueInfo, !v.short.isEmpty {
-            HStack(spacing: 4) {
-                Image(systemName: v.kind.contains("会议") ? "person.3" : v.kind.contains("预印") ? "doc.badge.clock" : "books.vertical").font(.system(size: 8)).foregroundStyle(.secondary)
-                Text(v.short + (v.year.isEmpty ? "" : " " + v.year)).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
-                ForEach(v.badges.prefix(5), id: \.self) { b in
-                    Text(b).font(.system(size: 9, weight: .semibold)).padding(.horizontal, 4).padding(.vertical, 1)
-                        .foregroundStyle(Self.color(b)).background(Self.color(b).opacity(0.13), in: RoundedRectangle(cornerRadius: 3))
+            // 两行：第一行是发表或公开的来源和年份，完整显示；第二行是等级标签，放不下就换行，不会挡住来源
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: v.kind.contains("会议") ? "person.3" : v.kind.contains("预印") ? "doc.badge.clock" : "books.vertical").font(.system(size: 8)).foregroundStyle(.secondary)
+                    Text(v.short + (v.year.isEmpty ? "" : " " + v.year)).font(.caption2.weight(.medium)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                if !v.badges.isEmpty {
+                    FlowLayout(spacing: 3) {
+                        ForEach(v.badges.prefix(6), id: \.self) { b in
+                            Text(b).font(.system(size: 9, weight: .semibold)).lineLimit(1).fixedSize().padding(.horizontal, 4).padding(.vertical, 1)
+                                .foregroundStyle(Self.color(b)).background(Self.color(b).opacity(0.13), in: RoundedRectangle(cornerRadius: 3))
+                        }
+                    }
                 }
             }
             .help([v.name, v.kind, v.badges.joined(separator: " · "), v.note, v.checked.isEmpty ? "" : "\(v.checked) \(v.online ? "联网核实" : "模型识别，未联网核实")"].filter { !$0.isEmpty }.joined(separator: "\n"))
