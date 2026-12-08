@@ -8,7 +8,6 @@ import Foundation
 ///   .sync/deleted.json    删除记录：一台设备删掉的论文，其他设备同步时也删掉
 /// 同一个文件两边都改过时，修改时间新的为准，另一份放到本地的 .conflicts 文件夹里，不会丢。
 extension Engine {
-    static let deviceFields: Set<String> = ["pdfState", "archiveName", "lastOpened", "localFile", "pdfEdited"]
 
     func remoteJSON<T: Decodable>(_ backend: ArchiveBackend, _ name: String, _ type: T.Type) async -> T? {
         let tmp = store.root.appendingPathComponent(".sync/dl-\(UUID().uuidString)")

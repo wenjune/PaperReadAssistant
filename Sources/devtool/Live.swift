@@ -3,21 +3,6 @@ import Foundation
 import PaperCore
 
 extension Checks {
-    /// 用真实配置给一篇论文生成论文档案（用法：--live [论文 id 片段]）。PAPER_DATA_DIR 建议指向副本
-    @MainActor
-    static func live(_ mid: String, paper: String = "") async {
-        let store = Store()
-        let eng = Engine(store: store, secrets: FileSecrets())
-        let key = mid == "brief" || mid == "digest" ? paper : mid
-        guard let pid = store.library().order.first(where: { store.hasText($0) && (key.isEmpty || $0.contains(key)) }), let m = store.meta(pid) else { print("资料库里没有带全文的论文"); return }
-        print("论文：\(m.title)　模型：\(eng.config.role("strong").model)")
-        let t0 = Date()
-        let run = eng.makeDigest(pid)
-        await run.wait()
-        print(String(format: "论文档案：%@，%.0f 秒", run.status == .done ? "完成" : "失败 " + run.error, Date().timeIntervalSince(t0)))
-        print(store.digest(pid))
-    }
-
     /// 用真实配置在一个新的阅读对话里连着问几个问题（用法：--ask [论文 id 片段] 问题1 问题2 …），再在笔记和关联的对话里各问一次。
     /// 会写入对话记录，PAPER_DATA_DIR 请指向副本
     @MainActor

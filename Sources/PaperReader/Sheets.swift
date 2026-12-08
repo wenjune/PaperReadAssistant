@@ -31,7 +31,6 @@ struct ImportSheet: View {
     @State private var mode = "links"
     @State private var text = ""
     @State private var fetch = true
-    @State private var run = false
 
     var body: some View {
         SheetFrame(title: "导入论文") {
@@ -67,7 +66,7 @@ struct ImportSheet: View {
                     Spacer()
                     Button("导入") {
                         let rows = mode == "csv" ? CSVImport.parse(text) : mode == "cite" ? CitationImport.parse(text) : CSVImport.parseLinks(text)
-                        state.importRows(rows, fetch: fetch && mode != "cite", run: run)
+                        state.importRows(rows, fetch: fetch && mode != "cite")
                         state.sheet = nil
                     }.keyboardShortcut(.defaultAction).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
@@ -234,7 +233,7 @@ struct EditMetaSheet: View {
 
 struct JobsPopover: View {
     @EnvironmentObject var state: AppState
-    static let kind = ["batch": "批量", "digest": "论文档案", "followup": "追问建议", "fetch": "获取全文", "chat": "回答", "find": "检索论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
+    static let kind = ["batch": "批量", "followup": "追问建议", "fetch": "获取全文", "chat": "回答", "find": "检索论文", "persona": "阅读身份", "screen": "筛选", "openreview": "OpenReview", "restore": "取回 PDF"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {

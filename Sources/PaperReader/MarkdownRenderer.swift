@@ -26,11 +26,9 @@ enum MarkdownRenderer {
         var streaming = false
         var revealed: Set<Int> = []
         var size: CGFloat = 14
-        /// 在每一条列表项后面加一个"深挖"入口
-        var dig = false
     }
 
-    static let citeScheme = "prcite", revealScheme = "prreveal", digScheme = "prdig", actionScheme = "pract"
+    static let citeScheme = "prcite", revealScheme = "prreveal", actionScheme = "pract"
     static let placeholderRx = Rx(#"⟦C(\d+)⟧"#)
 
     static func font(_ size: CGFloat, bold: Bool = false, italic: Bool = false, mono: Bool = false) -> NSFont {
@@ -54,24 +52,9 @@ enum MarkdownRenderer {
         var seenItems = Set<Int>(), answers: [Int: Int] = [:], hidden = Set<Int>()
         var curBlock = -1, curStyle = NSParagraphStyle.default, curFont = font(o.size), curColor = NSColor.labelColor
         var first = true
-        var curDig = false, curPlain = ""
 
         func endBlock() {
             guard !first else { return }
-            if curDig {
-                // 标签性质的条目（很短，或者以冒号结尾）不加入口
-                let t = placeholderRx.replace(curPlain, "").trimmingCharacters(in: .whitespacesAndNewlines)
-                var c = URLComponents()
-                c.scheme = digScheme
-                c.host = "d"
-                c.queryItems = [URLQueryItem(name: "t", value: String(t.prefix(80)))]
-                if t.count >= 12, !t.hasSuffix("："), !t.hasSuffix(":"), let u = c.url {
-                    out.append(NSAttributedString(string: "\u{2009}⊕", attributes: [
-                        .font: font(o.size), .foregroundColor: NSColor.controlAccentColor.withAlphaComponent(0.6), .paragraphStyle: curStyle, .link: u,
-                        .toolTip: "深挖这一条：只带相关的几页回原文查证，把依据和判断写在它下面"]))
-                }
-                curDig = false
-            }
             out.append(NSAttributedString(string: "\n", attributes: [.paragraphStyle: curStyle, .font: curFont]))
         }
 
@@ -128,7 +111,6 @@ enum MarkdownRenderer {
                 endBlock()
                 first = false
                 curBlock = blockID
-                curPlain = ""
                 let ps = NSMutableParagraphStyle()
                 ps.lineSpacing = 3.5
                 ps.paragraphSpacing = 8
@@ -211,7 +193,6 @@ enum MarkdownRenderer {
                     if seenItems.insert(it.id).inserted {
                         out.append(NSAttributedString(string: (it.ordered ? "\(it.ordinal)." : "•") + "\t", attributes: [
                             .font: font(o.size), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: ps]))
-                        curDig = o.dig && !o.streaming && quoteID == nil && !isCode && cell == nil
                     } else {
                         out.append(NSAttributedString(string: "\t", attributes: [.font: font(o.size), .paragraphStyle: ps]))
                     }
@@ -237,7 +218,6 @@ enum MarkdownRenderer {
                 attrs[.foregroundColor] = NSColor.linkColor
             }
             out.append(NSAttributedString(string: runText, attributes: attrs))
-            if curDig { curPlain += runText }
         }
         endBlock()
         insertCitations(out, cites, pages)

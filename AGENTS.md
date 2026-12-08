@@ -2,22 +2,22 @@
 
 - 构建：`./build.sh`。只装了命令行工具时，`swift build` / `swift run` 要加 `--sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`（macOS 27 SDK 的 SwiftUI `@State` 宏在命令行工具下编不过）。
 - 自测：`swift run --sdk <上面的 SDK> devtool`，改了 `Sources/PaperCore` 之后必须全绿。没有 XCTest，测试写在 `Sources/devtool/*Checks.swift`。
-- 界面自检：`PAPER_DATA_DIR=<演示库> PAPER_NO_KEYCHAIN=1 PAPER_SNAPSHOT=<目录>` 启动 App，会把窗口渲染成图片后退出；加 `PAPER_SHOW_SETTINGS=1 PAPER_SETTINGS_TAB=model|reading|prompts|storage` 同时渲染设置窗口，`PAPER_SHEET=discover` 渲染找论文窗口。`swift run devtool --demo <目录>` 生成演示库。
+- 界面自检：`PAPER_DATA_DIR=<演示库> PAPER_NO_KEYCHAIN=1 PAPER_SNAPSHOT=<目录>` 启动 App，会把窗口渲染成图片后退出；加 `PAPER_SHOW_SETTINGS=1 PAPER_SETTINGS_TAB=model|reading|prompts|storage` 同时渲染设置窗口，`PAPER_SHEET=discover` 渲染检索论文窗口；`PAPER_OPEN=<论文id> PAPER_TAB=read|links|notes` 打开指定论文和标签。`swift run devtool --demo <目录>` 生成演示库。
 - 内存实测用 `footprint <pid>`（活动监视器的"内存"口径），不要用 RSS；注意 `$!` 拿到的可能是 env 包装进程，用 `pgrep -f` 找 App 的 pid。
 - 逻辑放 `PaperCore`（不依赖 SwiftUI），界面放 `PaperReader`。不引入第三方依赖，不使用 WebView 渲染内容。
 - 自测里不要访问真实钥匙串和真实网络：用 `MemorySecrets` 和 `MockLLM.session()`。
-- 提示词在 `Resources/prompts/`，保留一套跨学科流程。每篇论文用 `_persona.md` 生成 `reading-plan.json` 和可编辑的 `persona.md`。阅读计划按论证和证据选择查证问题与页码。
-- `devtool --caps`（不读钥匙串）列出各用途的模型支持哪些思考强度、实际发什么；`--caps --keys` 再向服务商的模型列表接口确认；`--probe <用途>` 逐档发极短的请求看服务端接受哪些档位；`--vision` 给读论文和对话的模型各发一张小图，看能不能读图。模型能力的内置摘录在 `Sources/PaperCore/ModelCaps.swift`，新增模型时按官方文档补充。
-- API Key 由 `FileSecrets` 存在 `~/Library/Application Support/com.wenjune.paperreader/secrets.json`（0600）。第一次运行时会从旧的钥匙串条目迁移一次（这一次可能弹授权窗口），之后不再访问钥匙串。`devtool --live / --ask / --dig / --find / --quota / --caps --keys / --probe` 读的也是这个文件。
+- 提示词在 `Resources/prompts/`，保留一套跨学科流程。每篇论文用 `_persona.md` 生成 `reading-plan.json` 和可编辑的 `persona.md`（阅读身份），各对话都以它开头。
+- `devtool --caps`（不读钥匙串）列出各用途的模型支持哪些思考强度、实际发什么；`--caps --keys` 再向服务商的模型列表接口确认；`--probe <用途>` 逐档发极短的请求看服务端接受哪些档位；`--vision` 给论文阅读模型发一张小图，看能不能读图。模型能力的内置摘录在 `Sources/PaperCore/ModelCaps.swift`，新增模型时按官方文档补充。
+- API Key 由 `FileSecrets` 存在 `~/Library/Application Support/com.wenjune.paperreader/secrets.json`（0600）。第一次运行时会从旧的钥匙串条目迁移一次（这一次可能弹授权窗口），之后不再访问钥匙串。`devtool --ask / --guide / --links / --find / --quota / --caps --keys / --probe` 读的也是这个文件。
 - 代码注释和界面文案用中文。
-- 模型：论文阅读（roles["strong"]，最好的模型：三个对话框、图表讲解、论文档案、阅读记忆、阅读身份）、杂活（roles["util"]，可空：翻译、找论文和筛选、AI 分类、来源识别、整理关联、找全文、追问建议和论文日志、压缩长对话；没配时用论文阅读模型的最低思考强度），外加备用（roles["backup"]，额度用尽时自动切换、恢复后切回，见 `Engine.call`）。以前的"对话"模型已合并，`role("chat")` 返回论文阅读模型。新增的模型调用按这个分工选 role。
+- 模型：论文阅读（roles["strong"]，最好的模型：三个对话框、图表讲解、阅读记忆、阅读身份）、杂活（roles["util"]，可空：翻译、找论文和筛选、AI 分类、来源识别、整理关联、找全文、追问建议、论文日志和论文概览、压缩长对话；没配时用论文阅读模型的最低思考强度），外加备用（roles["backup"]，额度用尽时自动切换、恢复后切回，见 `Engine.call`）。以前的"对话"模型已合并，`role("chat")` 返回论文阅读模型。新增的模型调用按这个分工选 role。
 - 云端同步在 `Sources/PaperCore/CloudSync.swift`：同步记录在资料库的 `.sync/state.json`（上传过的文件的大小和修改时间、只在云端的论文），云端结构和本地资料库一致。对论文发起任何任务前，`Engine.start` 会先 `ensureLocal` 把只在云端的论文取回。`devtool --sync` 用真实配置同步并下载回来比对（不删本地文件）；devtool 不读 App 的资料库位置设置，要用 `PAPER_DATA_DIR` 指定，否则会用默认位置。
-- 版本号在 `VERSION`，构建时写进 Info.plist；发布用 `./release.sh`（测试版）或 `./release.sh --stable`，更新说明写在 `CHANGELOG.md`。App 内更新逻辑在 `Sources/PaperCore/Updater.swift`：查 GitHub Releases，下载 `PaperReader-<版本>-arm64.zip`，核对 Bundle ID 和版本号后用脚本替换并重启。安装包文件名必须保持这个格式。
+- 版本号在 `VERSION`，构建时写进 Info.plist；发布用 `./release.sh`（测试版）或 `./release.sh --stable`，更新说明写在 `CHANGELOG.md`。App 内更新逻辑在 `Sources/PaperCore/Updater.swift`：读发布页的 Atom 订阅（见下），下载 `PaperReader-<版本>-arm64.zip`，核对 Bundle ID 和版本号后用脚本替换并重启。安装包文件名必须保持这个格式。
 - CI：`.github/workflows/ci.yml`，每次推送到 main 都会下载测试 PDF、跑 `swift run devtool` 和 `./build.sh`。
 - 签名：本机钥匙串里有自签名证书"PaperReader Local Signing"时，`build.sh` 默认用它签名（每次构建身份一致）；证书备份在 `~/Library/Application Support/com.wenjune.paperreader/signing/`。App 内更新会核对新版本是同一个证书签的。
 - 模型调用超过 `LLMClient.idleLimit`（180 秒）没有任何数据就当作卡住，只重试一次，之后交给备用模型。
-- 论文阅读以对话进行，逻辑在 `Sources/PaperCore/Conversation.swift`：`ChatThread`（papers/<id>/threads.json，kind 是 read / notes / links，旧的 chat.json 第一次读到时迁移成"对话 1"）、`Engine.ask`（拼上下文并调用）、`afterAnswer`（杂活模型写论文日志 log.json 和追问建议）、`compactIfNeeded`（超过 16 条时把较早的压缩成摘要）、`buildDigest / ensureDigest`（论文档案 digest.md，一段话总结写进 summary.txt）、`relevantPages`（按需取页）。上下文顺序是固定前缀（系统提示词 + 读者信息 + 阅读边界 → 论文信息、档案、全文）在前，日志、任务、材料、问题在后，保证同一篇论文的对话能命中提示词缓存；Anthropic 协议在前两条加 cache_control（`LLMMessage.cache`），命中数记在 `Usage.cached`。笔记对话里模型把新笔记放在 <新笔记> 标签里，存成 `ChatMsg.proposal`，由研究者替换 / 加入 / 放弃。速读、精读、逐点深挖、思维导图、词云、多篇对比都已删除；旧的分析稿启动时由 `Store.cleanRetiredAnalyses` 清掉。`devtool --live [论文id片段]` 生成论文档案，`devtool --ask [论文id片段] 问题…`（加 LIVE_NOTES=1、LIVE_LINKS=1 同时测笔记和关联对话）用真实配置实测。
-- PDF 相关在 `Sources/PaperCore/Translate.swift`：`PDFLayout`（分段、译文排版、文字层）、选中翻译和翻译笔记（translations.json）、全文翻译（paper.translated.pdf）、扫描件加文字层（原文件留作 paper.orig.pdf）、研究画像。`devtool --layout-demo <in.pdf> <out.pdf>` 不调模型检查译文排版。
+- 论文阅读以对话进行，逻辑在 `Sources/PaperCore/Conversation.swift`：`ChatThread`（papers/<id>/threads.json，kind 是 read / notes / links，旧的 chat.json 第一次读到时迁移成"对话 1"）、`Engine.ask`（拼上下文并调用）、`afterAnswer`（杂活模型写论文日志 log.json 和追问建议）、`compactIfNeeded`（超过 16 条时把较早的压缩成摘要）、`relevantPages`（按需取页）。上下文顺序是固定前缀（系统提示词 + 读者信息 + 阅读边界 → 论文信息、档案、全文）在前，日志、任务、材料、问题在后，保证同一篇论文的对话能命中提示词缓存；Anthropic 协议在前两条加 cache_control（`LLMMessage.cache`），命中数记在 `Usage.cached`。笔记对话里模型把新笔记放在 <新笔记> 标签里，存成 `ChatMsg.proposal`，由研究者替换 / 加入 / 放弃。速读、精读、逐点深挖、思维导图、词云、多篇对比、自动生成论文档案都已删除（以前生成的 digest.md 有的话仍作为上下文）；旧的分析稿启动时由 `Store.cleanRetiredAnalyses` 清掉。`devtool --ask [论文id片段] 问题…`（加 LIVE_NOTES=1、LIVE_LINKS=1 同时测笔记和关联对话）用真实配置实测。
+- PDF 相关在 `Sources/PaperCore/Translate.swift`：`PDFLayout`（分段、译文排版、文字层）、选中翻译和翻译笔记（translations.json）、全文翻译（paper.translated.pdf）、扫描件加文字层（原文件留作 paper.orig.pdf）、研究画像；`Engine.locateTranslations` 给以前没记位置的翻译记录按原文找回位置。`devtool --layout-demo <in.pdf> <out.pdf>` 不调模型检查译文排版。
 - 选中文字的操作条是 `FloatingBar`（自己的 NSPanel，屏幕坐标定位）。自检：`PAPER_TEST_ANNOT=drag` 用真实的事件流程模拟拖选并打印面板位置（自检不要移动窗口：窗口位置和用户正在用的 App 共用记录）。
 - AI 整理和拖入 PDF 的识别在 `Sources/PaperCore/Organize.swift`：建议记在 `PaperMeta.suggest`，接受时才移动（`Store.acceptSuggestion`）；改名建议在 `Library.renames`。`Engine.classifyAttachment` 判断拖到条目上的 PDF 是原文、译文还是别的论文。
 - 列表里每篇论文的状态文字来自 `Engine.activity(pid)`（Organize.swift）。界面自检可以加 `PAPER_TEST_ACTION=organize` 让 App 启动后点一次"AI 整理"；要看真实流程，把演示库 config.json 里服务商的 baseURL 指到本机的一个假模型服务（返回 OpenAI 流式格式）。
@@ -30,7 +30,7 @@
 - 文件夹嵌套：`PaperCollection.parent`，`Store.collectionPath / collectionTree / collectionOutline / collection(path:) / moveCollection`。AI 分类的建议是完整路径。
 - 来源清单：`Finder.sources`，`config.sourcesOff` 是关掉的；`Finder.applySources` 筛检索式并补中文来源；`Finder.entryOnly` 判断只有题录的站点。
 - 图片 PDF 加文字层：`Engine.autoTextLayer`（原文和译文都检查，`needsTextLayer` 判断一半以上的页没有文字才处理）。
-- 提示词只有"修改"一种操作（`custom.json` 的 edits）；以前的 adds 在启动时由 `PromptLibrary.mergeAdds()` 合并进提示词和阅读边界。多篇对比已删除。
+- 研究者能改的提示词只有阅读边界（`custom.json` 的 rules）和阅读记忆；以前的整份覆盖、补充要求（adds）在启动时由 `retireOverrides / migrateAdditions / mergeAdds` 迁移进阅读边界。
 - GitHub 仓库是 `wenjune/PaperReadAssistant`（以前叫 `wenjune/-`，GitHub 会重定向旧地址），`Updater.repo` 和 `release.sh` 的 `REPO` 要一致。
 - 选中翻译：`TransNote.rects / layer` 记下选中的位置，`PDFKitView.transNotes` 画成蓝紫色细虚线框加一个半透明「译」字小标（`TransBadge` 自己画）（annotation userName 是 "tr:<id>"），点到时 `ReaderPDFView.showTranslation` 在原处弹出 `TransPopover`。可拖动的分隔线统一用 `SplitBox`（Sources/PaperReader/SplitBox.swift），位置存在 UserDefaults 的 `split:<key>`，不要再用 HSplitView / VSplitView。
 - 设置里的文本（阅读边界、阅读记忆）编辑时只改草稿，点「保存」才写入；切换离开时由 `PromptSettings.confirmLeave` 询问。不要做按键即保存，会打断输入。
@@ -38,4 +38,4 @@
 - 左侧列表：`AppState.outlineMode` 为真时（全部论文或某个文件夹、没有搜索和筛选）显示成树（`outlineItems`：文件夹 → 子文件夹 → 里面的论文，`expandedFolders` 记住展开的文件夹，默认收起），否则平铺 `visibleRows`。文件夹行是 `FolderRow`，吸顶的上级由 `SidebarView.stickyChain` 根据各行的屏幕位置算出。`locateCurrent()` 展开当前论文的文件夹并滚过去。界面自检 `PAPER_TEST_ACTION=locate`。
 - 个性化设置（研究方向、画像、阅读记忆、开场问题等）存在资料库根目录的 `personal.json`（`Sources/PaperCore/Personal.swift`），`Store.saveConfig` 同时写它、`loadConfig` 以它为准；云端同步上传它和 `usage.json`，拉取时新的为准（`Engine.adoptPersonal`），使用痕迹合并（`Store.mergeUsage`）。新增跟着研究者走的设置时加进 `PersonalSettings`。
 - 检查更新先读 `https://github.com/<仓库>/releases.atom`（`Updater.pickAtom`，测试版靠标题里的"测试版"判断，安装包地址按约定拼），拿不到再用 GitHub 接口。发布标题格式不要改。
-- 论文概览（summary.txt，标题下和列表里显示）由 `afterAnswer` 根据阅读对话更新（_followup.md 的 overview 字段，和追问建议同一次杂活调用）。论文档案（digest.md）不再自动生成，`makeDigest / ensureDigest` 只保留给手动和测试用。
+- 论文概览（summary.txt，标题下和列表里显示）由 `afterAnswer` 根据阅读对话更新（_followup.md 的 overview 字段，和追问建议同一次杂活调用），只有问过问题的论文才有。重新回答用 `ChatMsg.asked / quote / customDisplay` 原样再问，图表提问带上原截图。

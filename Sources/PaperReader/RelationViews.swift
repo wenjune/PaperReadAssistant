@@ -2,7 +2,7 @@ import AppKit
 import PaperCore
 import SwiftUI
 
-// 关系图、关联、思维导图、词云。都是原生绘制（Canvas），不用网页。
+// 关系图和知识关联。原生绘制（Canvas），不用网页。
 
 /// 可以拖动和缩放的画布状态
 struct PanZoom {

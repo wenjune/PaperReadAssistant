@@ -179,7 +179,7 @@ extension Checks {
             ccfg2.pdfCapMB = 0
             ceng.config = ccfg2
             _ = try? await ceng.evictPaper("p_a")
-            let r4 = ceng.makeDigest("p_a")
+            let r4 = ceng.extractLinks("p_a")
             await r4.wait()
             check("对只在云端的论文发起任务时，先自动取回", !ceng.isInCloud("p_a") && r4.log.contains { $0.contains("从云端取回") } && cstore.hasText("p_a"), "\(r4.log)")
 

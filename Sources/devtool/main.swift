@@ -82,8 +82,4 @@ if args.first == "--ask" {
     await Checks.liveAsk(Array(args.dropFirst()))
     exit(0)
 }
-if args.first == "--live" {
-    await Checks.live(args.count > 1 ? args[1] : "brief", paper: args.count > 2 ? args[2] : "")
-    exit(0)
-}
 await Checks.runAll()

@@ -21,8 +21,6 @@ public struct PaperLinks: Codable, Equatable, Sendable {
     }
     public var concepts: [Concept] = []
     public var related: [Related] = []
-    /// 研究者让 AI 解释过的内容：概念的解释、在本文中的应用、相关论文的介绍（键见 Engine.explainKey）
-    public var explains: [String: String]?
     public var updated: Double = 0
     public init() {}
 }
@@ -229,7 +227,6 @@ extension Engine {
             let c = try await self.call(run, role: "util", messages: [LLMMessage(role: "system", text: self.prompts.text("_links.md")), LLMMessage(role: "user", text: user)])
             guard var l = Relations.parse(c.result.text) else { throw FetchError.failed("模型没有给出可用的结果，可以再试一次") }
             l.updated = Date().timeIntervalSince1970
-            l.explains = self.store.links(pid)?.explains   // 重新整理时，解释过的内容留着
             self.store.saveLinks(pid, l)
             self.linksVersion += 1
             self.onPaperChanged?(pid)

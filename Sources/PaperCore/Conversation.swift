@@ -169,38 +169,6 @@ extension Engine {
         onPaperChanged?(pid)
     }
 
-    // MARK: 论文档案
-
-    /// 生成论文档案（章节、图表、关键术语的索引）。不再自动生成；有的话对话会带上
-    @discardableResult
-    public func makeDigest(_ pid: String) -> LiveRun {
-        start(kind: "digest", pid: pid, title: "生成论文档案", key: "\(pid):digest") { [unowned self] run in
-            try await self.buildDigest(run, pid)
-        }
-    }
-
-    func buildDigest(_ run: LiveRun, _ pid: String) async throws {
-        guard let meta = store.meta(pid), let info = store.textInfo(pid) else { throw FetchError.failed("还没有全文") }
-        run.addLog("通读全文，整理论文档案…")
-        let (paper, _) = Engine.paperContext(info, focus: ["all"], budget: config.maxChars)
-        let c = try await call(run, role: "strong", messages: [
-            LLMMessage(role: "system", text: system(pid) + "\n\n" + prompts.text("_digest.md")),
-            LLMMessage(role: "user", text: "<论文信息>\n\(Engine.metaBlock(meta))\n共 \(info.nPages) 页\n</论文信息>\n\n<论文全文>\n\(paper)\n</论文全文>")])
-        let text = c.result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let summary = Store.digestSummary(text)
-        guard !summary.isEmpty else { throw FetchError.failed("论文档案的格式不对，可以再试一次") }
-        // 列表和标题下面的概览不从这里来，而是根据阅读对话总结（见 afterAnswer）
-        store.writeString(pid, "digest.md", text + "\n")
-        onPaperChanged?(pid)
-    }
-
-    /// 正在看的论文有全文、还没有档案时生成一次。只对打开的论文做；同一次运行里失败过就不再自动重试（可以在标题下面手动生成）
-    public func ensureDigest(_ pid: String) {
-        guard config.isConfigured, !digestTried.contains(pid), store.hasText(pid), store.digest(pid).isEmpty, activeRun(pid, "digest") == nil else { return }
-        digestTried.insert(pid)
-        makeDigest(pid)
-    }
-
     // MARK: 提问
 
     /// 模型是否确认支持提示词缓存（见到过命中）
@@ -359,7 +327,10 @@ extension Engine {
             reply.proposal = proposal
             reply.contextNote = contextNote
             reply.usage = c.result.usage
-            let userMsg = ChatMsg(role: "user", content: shown, image: imagePath, page: page)
+            var userMsg = ChatMsg(role: "user", content: shown, image: imagePath, page: page)
+            userMsg.asked = message
+            userMsg.quote = quote.isEmpty ? nil : quote
+            userMsg.customDisplay = display == nil ? nil : true
             var title = thread.title
             self.updateThread(pid, tid) { t in
                 t.messages.append(userMsg)
@@ -430,7 +401,14 @@ extension Engine {
         let q = t.messages[i - 1]
         updateThread(pid, tid) { th in th.messages.removeSubrange((i - 1)...i); if (th.summarized ?? 0) > th.messages.count { th.summarized = th.messages.count } }
         var message = q.content, quote = ""
-        if message.hasPrefix("> "), let r = message.range(of: "\n\n") { quote = String(message[message.index(message.startIndex, offsetBy: 2)..<r.lowerBound]); message = String(message[r.upperBound...]) }
-        ask(pid, thread: tid, message: message, quote: quote)
+        if let a = q.asked {
+            message = a; quote = q.quote ?? ""
+        } else if message.hasPrefix("> "), let r = message.range(of: "\n\n") {
+            // 旧记录没有存原始内容：从显示的文字里拆出引用
+            quote = String(message[message.index(message.startIndex, offsetBy: 2)..<r.lowerBound]); message = String(message[r.upperBound...])
+        }
+        // 框选图表的提问：带上原来的截图再问
+        let image = q.image.flatMap { try? Data(contentsOf: store.paperDir(pid).appendingPathComponent($0)) }
+        ask(pid, thread: tid, message: message, display: q.customDisplay == true ? q.content : nil, quote: quote, image: image, page: image == nil ? nil : q.page)
     }
 }

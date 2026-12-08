@@ -43,8 +43,6 @@ public struct PaperMeta: Codable, Identifiable, Hashable, Sendable {
     public var importance: Int?
     /// 所在的文件夹（PaperCollection 的 id）
     public var collections: [String]?
-    /// 读这篇论文的目的（见 Purpose）。nil 表示用设置里的默认值。
-    public var purpose: String?
 
     public init(id: String, title: String) {
         self.id = id
@@ -152,6 +150,10 @@ public struct ChatMsg: Codable, Identifiable, Hashable {
     /// 相对论文目录的图片路径（框选提问时的截图）
     public var image: String?
     public var page: Int?
+    /// 研究者消息的原始内容（重新回答时原样再问）：实际的要求、完整的引用、是否用了自定义的显示文字
+    public var asked: String?
+    public var quote: String?
+    public var customDisplay: Bool?
     /// AI 提出的可选追问。只有发送后的消息才写成用户消息。
     public var suggestions: [String]?
     /// 笔记对话里 AI 给出的新笔记草稿，以及研究者怎么处理的（replace / append / discard）

@@ -189,7 +189,7 @@ extension Engine {
         }
     }
 
-    /// 把选中的论文加入资料库。摘要和筛选结论写进备注，方便之后带读时参考。
+    /// 把选中的论文加入资料库。摘要和筛选结论写进备注，方便之后阅读时参考。
     @discardableResult
     public func addFeedItems(_ items: [FeedItem]) -> [String] {
         let rows = items.map { it -> PaperMeta in

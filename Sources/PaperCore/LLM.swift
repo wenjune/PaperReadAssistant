@@ -50,7 +50,7 @@ public enum Presets {
         return nil
     }
 
-    /// 从模型列表里挑一个做深度分析的、一个做速读的
+    /// 从模型列表里挑一个做论文阅读的（强）、一个做杂活的（快）
     public static func pick(_ models: [String]) -> (strong: String, fast: String) {
         guard let first = models.first else { return ("", "") }
         let chat = models.filter { m in !["embed", "tts", "whisper", "image", "audio", "rerank", "moderation", "video", "speech"].contains { m.lowercased().contains($0) } }
@@ -254,10 +254,6 @@ public final class LLMClient: @unchecked Sendable {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         return req
-    }
-
-    public func listModels(_ p: Provider, apiKey: String) async throws -> [String] {
-        try await modelInfo(p, apiKey: apiKey).names
     }
 
     struct Opts {

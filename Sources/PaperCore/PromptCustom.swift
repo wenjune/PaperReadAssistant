@@ -13,7 +13,7 @@ public struct PromptEdit: Codable, Equatable, Sendable {
     public var updated: Double
 }
 
-/// 阅读边界：研究者定的"要这样写 / 不要这样写"，每行一条，对所有带读步骤和问答生效。
+/// 阅读边界：研究者定的"要这样写 / 不要这样写"，每行一条，对所有对话生效。
 /// base 记下修改时的默认条目：以后 App 更新了默认条目，新增的会补进来，研究者自己加的和改过的都保留
 public struct PromptRules: Codable, Equatable, Sendable {
     public var yes: [String]
@@ -33,7 +33,7 @@ public struct PromptItem: Identifiable, Hashable, Sendable {
 public struct PromptCustom: Codable, Equatable, Sendable {
     /// 修改：替换这一项的提示词
     public var edits: [String: PromptEdit] = [:]
-    /// 补充：接在这一项提示词（默认的或改过的）后面的额外要求；"all" 对所有带读步骤生效
+    /// 补充：接在这一项提示词（默认的或改过的）后面的额外要求；"all" 对所有对话生效（旧版，启动时并进阅读边界）
     public var adds: [String: String] = [:]
     /// 阅读边界；nil 表示用默认的
     public var rules: PromptRules?

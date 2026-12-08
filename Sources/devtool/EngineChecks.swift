@@ -60,8 +60,6 @@ extension Checks {
         _ = try? await client.stream(LLMRequest(provider: provider("anthropic"), apiKey: "", model: "m", messages: [LLMMessage(role: "user", text: "看图", images: [png])]))
         let parts2 = (MockLLM.seen.last?.body["messages"] as? [[String: Any]])?.last?["content"] as? [[String: Any]]
         check("Anthropic 图像输入格式", ((parts2?.first?["source"] as? [String: Any])?["media_type"] as? String) == "image/png")
-        let models = try? await client.listModels(provider("openai"), apiKey: "")
-        check("获取模型列表", models == ["mock-fast", "mock-strong"])
 
         check("MiniMax 切换协议时地址自动换后缀",
               Presets.swapProtocol("https://api.minimax.cn/anthropic", to: "openai") == "https://api.minimax.cn/v1"
@@ -99,11 +97,8 @@ extension Checks {
         check("导入 PDF：页数与章节", info?.nPages == 15 && (info?.sections.count ?? 0) >= 8)
         check("标题是链接时用 PDF 里识别的标题替换", store.meta(m.id)?.title == "Attention Is All You Need", store.meta(m.id)?.title ?? "")
 
-        // 论文档案：一段话总结同时写进 summary.txt
-        MockLLM.reset()
-        let dg = eng.makeDigest(m.id)
-        await dg.wait()
-        check("论文档案：生成一次；不写列表里的概览（概览根据阅读对话总结）", dg.status == .done && store.digest(m.id).contains("## 章节") && store.readString(m.id, "summary.txt").isEmpty && MockLLM.seen.count == 1, dg.error)
+        // 以前生成的论文档案：有的话对话会带上
+        store.writeString(m.id, "digest.md", "## 一段话总结\n只用注意力机制做序列转换。\n\n## 章节\n- P1–2 引言\n")
         check("论文档案里取一段话总结", Store.digestSummary("## 一段话总结\n做了 X。\n\n## 章节\n- P1") == "做了 X。")
 
         // 论文阅读：对话
@@ -159,6 +154,24 @@ extension Checks {
         check("图表提问：截图存档并附在问题上", c2.status == .done && fig.count == 4 && fig[2].image?.hasPrefix("figures/") == true && fig[2].page == 3, c2.error)
         check("模型不支持图像时退回纯文字", c2.log.contains { $0.contains("不接受图像") })
         check("图表提问带上了该页文字", MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }).contains("<第 3 页的文字>"))
+        // 重新回答：图表提问带上原来的截图，长引用用完整的原文
+        for _ in 0..<300 where eng.activeRun(m.id, "followup:\(t1.id)") != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let figAnswer = store.threads(m.id).first { $0.id == t1.id }!.messages.last!.id
+        MockLLM.reset()
+        eng.reanswer(m.id, t1.id, figAnswer)
+        await eng.activeRun(m.id, "ask:\(t1.id)")?.wait()
+        let refig = store.threads(m.id).first { $0.id == t1.id }!.messages
+        check("重新回答图表提问：带上原来的截图和那一页", refig.count == 4 && refig[2].image?.hasPrefix("figures/") == true && refig[2].page == 3
+              && MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }).contains("<第 3 页的文字>"))
+        for _ in 0..<300 where eng.activeRun(m.id, "followup:\(t1.id)") != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let longQuote = String(repeating: "很长的引用。", count: 120) + "结尾标记"
+        await eng.ask(m.id, thread: t1.id, message: "这段讲什么", quote: longQuote).wait()
+        for _ in 0..<300 where eng.activeRun(m.id, "followup:\(t1.id)") != nil { try? await Task.sleep(nanoseconds: 10_000_000) }
+        MockLLM.reset()
+        eng.reanswer(m.id, t1.id, store.threads(m.id).first { $0.id == t1.id }!.messages.last!.id)
+        await eng.activeRun(m.id, "ask:\(t1.id)")?.wait()
+        check("重新回答长引用：用完整的引用，不是记录里截断的那段", MockLLM.userText(MockLLM.seen.first { MockLLM.userText($0).contains("研究者的消息") }).contains("结尾标记"))
+        eng.updateThread(m.id, t1.id) { $0.messages.removeLast(2) }
         cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
         eng.config = cfg
 
@@ -276,15 +289,7 @@ extension Checks {
         store.upsert([m2])
         _ = try? await eng.ingest(m2.id, data: pdf, source: "测试")
         try? await Task.sleep(nanoseconds: 1_800_000_000)
-        check("导入时不自动生成论文档案（打开时才生成，批量导入不会产生大量调用）", store.digest(m2.id).isEmpty && eng.activeRun(m2.id, "digest") == nil)
-        cfg.roles["strong"] = RoleConfig(provider: "po", model: "fail500")
-        eng.config = cfg
-        eng.ensureDigest(m2.id)
-        await eng.activeRun(m2.id, "digest")?.wait()
-        eng.ensureDigest(m2.id)
-        check("自动生成失败后，这次运行里不再自动重试", eng.activeRun(m2.id, "digest") == nil && store.digest(m2.id).isEmpty)
-        cfg.roles["strong"] = RoleConfig(provider: "po", model: "mock-strong")
-        eng.config = cfg
+        check("导入时不通读全文生成概览", store.digest(m2.id).isEmpty && store.readString(m2.id, "summary.txt").isEmpty)
         let md = eng.exportMarkdown(m.id)
         check("导出 Markdown 含笔记和各个对话", md.contains("# 我的笔记") && md.contains("核心方法是什么") && md.hasPrefix("# Attention Is All You Need"))
         store.writeString(m.id, "notes.md", "这里记一下：位置编码很关键")
@@ -327,10 +332,6 @@ extension Checks {
         ]]
         let r = OpenReviewFormat.format(notesJSON: try! JSONSerialization.data(withJSONObject: notes), forumID: "F1")
         check("OpenReview：标题、评分、审稿数", r?.title == "My Paper" && r?.scores == "3/4" && r?.reviewCount == 2, "\(r?.scores ?? "")")
-        let md = r?.markdown ?? ""
-        check("OpenReview：审稿人、作者回复、讨论按线索排列", md.contains("## 审稿人 AbCd · 评分 3 · 置信度 4") && md.contains("### 回复 · 作者") && md.contains("#### 回复 · 审稿人 AbCd"), md)
-        check("OpenReview：提示审稿意见提交后改过", md.contains("提交后改过"))
-        check("OpenReview：回复排在对应审稿意见下面", (md.range(of: "We added new baselines")?.lowerBound ?? md.endIndex) < (md.range(of: "审稿人 XyZw")?.lowerBound ?? md.startIndex))
 
         // 迁移网页版数据
         let fm = FileManager.default
@@ -357,7 +358,7 @@ extension Checks {
 
         // 提示词覆盖
         let pl = PromptLibrary(store: s2)
-        check("自带提示词可读", pl.text("_system.md").contains("准确性") && !pl.text("_ask.md").isEmpty && !pl.text("_digest.md").isEmpty)
+        check("自带提示词可读", pl.text("_system.md").contains("准确性") && !pl.text("_ask.md").isEmpty && pl.text("_digest.md").isEmpty)
         let name = "_ask.md"
         // 旧版本整份覆盖的提示词：移到"旧版改动"保存，不再生效
         try? fm.createDirectory(at: s2.userPromptsDir, withIntermediateDirectories: true)

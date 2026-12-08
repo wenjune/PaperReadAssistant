@@ -4,13 +4,14 @@ import Foundation
 /// 云端同步：设置了云存储（WebDAV 或文件夹）时，资料库的内容都以云端为准，本地只是缓存。
 ///
 /// 云端的目录结构和本地资料库一样：
-///   papers/<论文文件夹>/…   每篇论文的 PDF、分析、笔记、问答、全文文字
+///   papers/<论文文件夹>/…   每篇论文的 PDF、对话、笔记、批注、翻译、全文文字
 ///   library.json            论文列表
-///   prompts/、compare/      改过的提示词、多篇对比
+///   personal.json、usage.json  个性化设置和使用痕迹
+///   prompts/                改过的阅读边界
 ///   .sync/manifest.json     每个文件上传时的大小和修改时间，换电脑时用它恢复
 ///   backups/library-日期.json  每天一份论文列表的快照
 /// 本地只留：config.json（基础设置）、同步记录，以及最近用过的论文。
-/// 本地超过上限时，从最久没打开的论文开始，把已经完整上传的整篇从本地移除（只留列表里显示用的一句话总结和阅读进度），
+/// 本地超过上限时，从最久没打开的论文开始，把已经完整上传的整篇从本地移除（只留列表里显示用的概览和阅读进度），
 /// 打开时再从云端取回；PDF 等到要看原文时才下载。
 public struct SyncFile: Codable, Hashable, Sendable {
     public var size: Int
@@ -138,7 +139,7 @@ extension Engine {
         return n
     }
 
-    /// 上传资料库层面的文件：论文列表、改过的提示词、多篇对比、同步记录，以及每天一份论文列表的快照
+    /// 上传资料库层面的文件：论文列表、个性化设置、使用痕迹、改过的阅读边界、同步记录，以及每天一份论文列表的快照
     func syncShared() async throws {
         guard cloudEnabled, let backend = archiveBackend() else { return }
         let target = syncTarget

@@ -80,7 +80,7 @@ final class ReaderTextView: NSTextView {
     @objc func excerptSelected() { onExcerpt?(String(selectedText.prefix(3000))) }
 }
 
-/// 在带读内容或问答里选中文字后弹出的操作条
+/// 在回答或笔记里选中文字后弹出的操作条
 struct TextSelBar: View {
     var act: (String) -> Void
     var body: some View {
@@ -97,7 +97,7 @@ struct TextSelBar: View {
     }
 }
 
-/// 显示带读内容或问答记录的原生文本视图
+/// 显示 Markdown 文档或对话记录的原生文本视图
 struct MarkdownView: NSViewRepresentable {
     enum Source: Equatable {
         case doc(String, streaming: Bool)
@@ -113,8 +113,6 @@ struct MarkdownView: NSViewRepresentable {
     var onExcerpt: (String) -> Void = { _ in }
     /// 不为空时，选中文字后弹出操作条，其中"解释"走这里
     var onExplain: ((String) -> Void)?
-    /// 不为空时，每一条列表项后面显示"深挖"入口
-    var onDig: ((String) -> Void)?
     /// 对话记录里每条回答下面的操作（加入笔记、复制、重新回答、处理笔记草稿）：动作和消息 id
     var onAction: ((String, String) -> Void)?
 
@@ -203,7 +201,7 @@ struct MarkdownView: NSViewRepresentable {
             switch parent.source {
             case let .doc(md, s):
                 streaming = s
-                text = MarkdownRenderer.render(md, pages: parent.pages, .init(streaming: s, revealed: revealed, dig: parent.onDig != nil))
+                text = MarkdownRenderer.render(md, pages: parent.pages, .init(streaming: s, revealed: revealed))
             case let .chat(msgs, live, note, dir):
                 streaming = live != nil
                 let w = (tv.textContainer?.size.width ?? 700) - 2 * (tv.textContainer?.lineFragmentPadding ?? 5)
@@ -234,7 +232,11 @@ struct MarkdownView: NSViewRepresentable {
                     tv.scrollToEndOfDocument(nil)
                 }
                 toEnd()
-                if scrollToTop { DispatchQueue.main.async(execute: toEnd) }
+                // 气泡（文本块）的高度要等排版全部完成才准：刚打开时再补滚两次，保证停在最新一条
+                if scrollToTop || (isChat && !streaming) {
+                    DispatchQueue.main.async(execute: toEnd)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: toEnd)
+                }
             }
         }
 
@@ -249,10 +251,6 @@ struct MarkdownView: NSViewRepresentable {
             }
             if url.scheme == MarkdownRenderer.actionScheme {
                 if let a = url.host, let m = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "m" })?.value { parent?.onAction?(a, m) }
-                return true
-            }
-            if url.scheme == MarkdownRenderer.digScheme {
-                if let t = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "t" })?.value { parent?.onDig?(t) }
                 return true
             }
             if url.scheme == MarkdownRenderer.citeScheme {

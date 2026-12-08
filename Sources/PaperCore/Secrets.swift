@@ -76,12 +76,6 @@ public final class KeychainSecrets: SecretStore {
         return load()
     }
 
-    /// 删除整个条目（自测清理用）
-    public func wipe() {
-        lock.lock(); defer { lock.unlock() }
-        SecItemDelete(query as CFDictionary)
-        cache = nil
-    }
 }
 
 /// 把 API Key 存在本机的配置文件里（~/Library/Application Support/com.wenjune.paperreader/secrets.json，只有当前用户可读写）。

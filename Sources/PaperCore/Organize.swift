@@ -153,7 +153,6 @@ extension Engine {
         case "note": return "正在总结批注"
         case "links": return "正在整理关联"
         case "chat": return "正在回答"
-        case "digest": return "正在生成论文档案"
         case "persona": return "正在确定阅读身份"
         case "batch": return "正在获取全文"
         default: return "正在" + r.title

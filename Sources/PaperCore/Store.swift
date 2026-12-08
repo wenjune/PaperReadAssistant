@@ -27,9 +27,12 @@ public enum Resources {
 
 /// 所有数据都在一个目录里：
 ///   library.json            论文索引
-///   config.json             设置（不含 API Key）
-///   prompts/                用户改过的提示词（覆盖自带的同名文件）
-///   papers/<id>/            paper.pdf、text.json、analysis/<模块>.md+.json、chat.json、notes.md、reviews.md、figures/
+///   config.json             本机设置（模型、存储位置等，不含 API Key）
+///   personal.json           个性化设置（研究方向、画像、阅读偏好等，随云端同步）
+///   usage.json              使用痕迹（阅读偏好的依据）
+///   prompts/custom.json     研究者改过的阅读边界
+///   papers/<id>/            paper.pdf、text.json、pages.json、threads.json（对话）、log.json（论文日志）、notes.md、
+///                           annotations.json、translations.json、links.json、persona.md、summary.txt（概览）、figures/
 public final class Store: @unchecked Sendable {
     public static var shared = Store()
 
@@ -537,16 +540,11 @@ public struct PromptLibrary {
         (try? String(contentsOf: url(name).url, encoding: .utf8)) ?? ""
     }
 
-    public func isCustomized(_ name: String) -> Bool { url(name).customized }
 
     public func save(_ name: String, _ text: String) {
         let u = store.userPromptsDir.appendingPathComponent(name)
         try? FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? text.write(to: u, atomically: true, encoding: .utf8)
-    }
-
-    public func reset(_ name: String) {
-        try? FileManager.default.removeItem(at: store.userPromptsDir.appendingPathComponent(name))
     }
 
     /// 不带文件头的提示词正文（_system.md 这类辅助文件）

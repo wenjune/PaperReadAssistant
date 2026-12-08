@@ -203,7 +203,7 @@ struct ModelSettings: View {
     }
 }
 
-// MARK: - 带读
+// MARK: - 阅读
 
 struct ReadingSettings: View {
     @EnvironmentObject var state: AppState
@@ -248,11 +248,11 @@ struct PromptSettings: View {
     var pl: PromptLibrary { state.engine.prompts }
     var items: [PromptItem] { _ = version; return pl.editableItems() }
     /// 系统提示词的排列顺序：先是阅读相关的，再是检索、整理、翻译
-    static let order = ["_system.md", "_persona.md", "_ask.md", "_ask_notes.md", "_ask_links.md", "_digest.md", "_figure.md", "_followup.md", "_compact.md", "_guide.md", "_annot.md",
+    static let order = ["_system.md", "_persona.md", "_ask.md", "_ask_notes.md", "_ask_links.md", "_figure.md", "_followup.md", "_compact.md", "_guide.md", "_annot.md",
                         "_find_plan.md", "_find_more.md", "_find_report.md", "_screen.md", "_venue.md", "_links.md", "_organize.md", "_fulltext.md", "_attach.md", "_profile.md",
                         "_translate.md", "_translate_page.md", "_translate_terms.md"]
     static let names = ["_system.md": "总原则", "_persona.md": "阅读身份", "_ask.md": "论文阅读对话", "_ask_notes.md": "阅读笔记对话", "_ask_links.md": "知识关联对话",
-                        "_digest.md": "论文概要与档案", "_figure.md": "图表讲解", "_followup.md": "追问建议与论文日志", "_compact.md": "对话压缩", "_guide.md": "阅读偏好更新", "_annot.md": "批注总结",
+                        "_figure.md": "图表讲解", "_followup.md": "追问建议与论文日志", "_compact.md": "对话压缩", "_guide.md": "阅读偏好更新", "_annot.md": "批注总结",
                         "_find_plan.md": "论文检索：检索式拟定", "_find_more.md": "论文检索：补充检索", "_find_report.md": "论文检索：检索报告", "_screen.md": "相关度评分", "_venue.md": "来源与等级识别",
                         "_links.md": "知识关联提取", "_organize.md": "文献分类", "_fulltext.md": "全文获取", "_attach.md": "PDF 识别", "_profile.md": "研究画像总结",
                         "_translate.md": "选段翻译", "_translate_page.md": "全文翻译", "_translate_terms.md": "术语表翻译"]
@@ -476,17 +476,6 @@ struct StorageSettings: View {
         footprint = await Task.detached(priority: .utility) { Housekeeping.report(appBundle: Bundle.main.bundleURL, libraryRoot: root) }.value
     }
 
-    func deleteOldLibrary(_ path: String) {
-        let a = NSAlert()
-        a.alertStyle = .warning
-        a.messageText = "删除旧位置的资料库副本？"
-        a.informativeText = "\(path)\n\n这是资料库搬到现在的位置之前留下的副本，App 已经不再使用它。删除后不能恢复，请确认现在的资料库里内容齐全。"
-        a.addButton(withTitle: "删除")
-        a.addButton(withTitle: "取消")
-        guard a.runModal() == .alertFirstButtonReturn else { return }
-        try? FileManager.default.removeItem(atPath: path)
-        Task { await loadFootprint() }
-    }
     @State private var message = ""
 
     var body: some View {

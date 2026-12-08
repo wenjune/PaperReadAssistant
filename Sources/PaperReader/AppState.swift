@@ -18,7 +18,7 @@ struct PaperRow: Identifiable, Equatable {
     var inCloud = false
     /// 有译文 PDF
     var hasTranslated = false
-    /// 正在做什么（例如"正在执行速读"）
+    /// 正在做什么（例如"正在回答"）
     var activity = ""
     var id: String { meta.id }
 
@@ -106,14 +106,12 @@ final class AppState: ObservableObject {
     /// 打开"找论文"窗口时先显示哪一页
     @Published var discoverSource = "find"
     /// 底部问答栏。问答只在这里进行，不会切走或改动上面的分析
-    @Published var chatOpen = UserDefaults.standard.object(forKey: "chatOpen") as? Bool ?? true { didSet { UserDefaults.standard.set(chatOpen, forKey: "chatOpen") } }
     /// 各个对话框里还没发出去的文字（键是对话 id）
     @Published var drafts: [String: String] = [:]
     /// 正在回答的问题（键是对话 id），回答完成后清掉
     @Published var pending: [String: String] = [:]
     @Published var chatFocus = 0
     /// 已经发出、还没有回答完的问题（回答完才写进记录）
-    @Published var pendingQuestion = ""
     @Published var regionMode = false
     @Published var storageLine = ""
     var pages: PaperPages?
@@ -435,11 +433,6 @@ final class AppState: ObservableObject {
             Task { await refreshStorage(enforce: true) }
             if config.isConfigured { engine.identifyVenues(); engine.organize(onlyNew: true) }   // 新导入的自动识别来源、建议文件夹
         }
-        // 有了论文档案：模型对内容有了把握，看一下现在的类别是否合适，并整理这篇论文的关联
-        if run.kind == "digest", run.status == .done, let pid = run.paperID, config.isConfigured {
-            engine.organize([pid])
-            if store.links(pid) == nil { engine.extractLinks(pid) }
-        }
     }
 
     /// 阅读记忆：到了每天更新的时候就让 AI 更新一次
@@ -524,7 +517,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    func importRows(_ metas: [PaperMeta], fetch: Bool, run: Bool) {
+    func importRows(_ metas: [PaperMeta], fetch: Bool) {
         guard !metas.isEmpty else { show("没有解析到论文"); return }
         let r = store.upsert(metas)
         reloadRows()
@@ -532,7 +525,7 @@ final class AppState: ObservableObject {
         if currentID == nil, let first = r.ids.first { selection = [first]; open(first) }
         // 清单里带了本地 PDF 路径（例如 Zotero 导出）的，直接读入
         for m in metas { if let f = m.localFile, !store.hasText(m.id), FileManager.default.fileExists(atPath: f) { importFile(URL(fileURLWithPath: f), into: m.id) } }
-        if fetch || run {
+        if fetch {
             let need = r.ids.filter { !store.hasText($0) }
             if !need.isEmpty { engine.runBatch(need) }
         }

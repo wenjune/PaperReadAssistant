@@ -51,7 +51,7 @@ final class RunBuffer: @unchecked Sendable {
     }
 }
 
-/// 一次正在进行（或刚结束）的任务：单个模块、一键带读、批量、获取全文、问答、对比
+/// 一次正在进行（或刚结束）的任务：回答、批量获取全文、翻译、检索、分类等
 @MainActor
 public final class LiveRun: ObservableObject, Identifiable {
     public enum Status: String { case queued, running, done, error, cancelled }
@@ -109,11 +109,6 @@ public final class LiveRun: ObservableObject, Identifiable {
         case let .note(n): need = buffer.add(note: n)
         }
         if need { schedule() }
-    }
-
-    /// 整体替换正在显示的文本（多审稿人并行输出时用）
-    nonisolated func replaceLive(_ s: String) {
-        if buffer.add(replace: s) { schedule() }
     }
 
     private nonisolated func schedule() {

@@ -85,7 +85,7 @@ public enum Migration {
             let src = dir.appendingPathComponent("papers/\(m.id)"), dst = store.paperDir(m.id)
             guard fm.fileExists(atPath: src.path) else { continue }
             rep.papers += 1
-            for name in ["paper.pdf", "notes.md", "reviews.md"] {
+            for name in ["paper.pdf", "notes.md"] {
                 let a = src.appendingPathComponent(name), b = dst.appendingPathComponent(name)
                 if fm.fileExists(atPath: a.path), !fm.fileExists(atPath: b.path) { try? fm.copyItem(at: a, to: b) }
             }

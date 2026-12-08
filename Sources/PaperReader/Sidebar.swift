@@ -297,7 +297,6 @@ struct RowView: View {
         case "cloud": return .blue
         case "run": return .orange
         case "finished": return .purple
-        case "done": return .green
         case "partial": return .yellow
         case "ready": return .blue
         default: return .gray.opacity(0.5)

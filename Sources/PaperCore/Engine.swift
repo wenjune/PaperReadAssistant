@@ -55,8 +55,6 @@ public final class Engine: ObservableObject {
 
     /// 论文的内容变了（全文、分析、聊天记录），界面据此刷新
     public var onPaperChanged: ((String) -> Void)?
-    /// 这次运行里已经自动生成过（或试过）论文档案的论文
-    var digestTried = Set<String>()
     /// 从云端采用了别的设备的个性化设置
     public var onConfigPulled: ((AppConfig) -> Void)?
     public var onRunFinished: ((LiveRun) -> Void)?
@@ -152,7 +150,7 @@ public final class Engine: ObservableObject {
         return run
     }
 
-    /// 有任务在跑时阻止系统因空闲而睡眠（长时间批量带读时很重要）
+    /// 有任务在跑时阻止系统因空闲而睡眠（批量获取全文、翻译全文时很重要）
     private func holdAwake() {
         let busy = runs.contains(where: \.isActive)
         if busy, activity == nil {
@@ -253,8 +251,8 @@ public final class Engine: ObservableObject {
             m.archiveTarget = nil
         }
         pagesCache.removeAll { $0.id == pid }
-        // 换了全文：旧的论文档案作废，下次打开这篇论文时重新生成（不在导入时生成：批量导入时会产生大量调用）
-        if replacing { try? store.fm.removeItem(at: store.paperDir(pid).appendingPathComponent("digest.md")); digestTried.remove(pid) }
+        // 换了全文：以前生成的论文档案对不上了，删掉
+        if replacing { try? store.fm.removeItem(at: store.paperDir(pid).appendingPathComponent("digest.md")) }
         onPaperChanged?(pid)
         return info
     }
@@ -394,17 +392,8 @@ public final class Engine: ObservableObject {
 
     // MARK: 上下文拼装
 
-    /// 全文超过字符预算时：优先保留本模块关注的章节，其余章节按比例各保留开头一段
-    /// 论文够长（值得省），而且这一步关注的章节确实能认出来、占了相当的篇幅时，才只发这些章节
-    public static func canFocus(_ info: TextInfo, focus: [String]) -> Bool {
-        guard !focus.contains("all") else { return false }
-        let body = info.sections.filter { $0.kind != "references" }
-        let total = body.reduce(0) { $0 + $1.text.count }
-        let hit = body.filter { focus.contains($0.kind) }.reduce(0) { $0 + $1.text.count }
-        return total > 40000 && hit >= 6000 && Double(hit) >= Double(total) * 0.2 && hit < total * 4 / 5
-    }
-
-    public static func paperContext(_ info: TextInfo, focus: [String], budget: Int, focusOnly: Bool = false) -> (text: String, truncated: Bool) {
+    /// 全文超过字符预算时：摘要和正文开头优先保留，其余章节按比例各保留开头一段；参考文献只在要求时带
+    public static func paperContext(_ info: TextInfo, focus: [String], budget: Int) -> (text: String, truncated: Bool) {
         let budget = max(0, budget)
         let wantRefs = focus.contains("references")
         let use = info.sections.filter { $0.kind != "references" || wantRefs }
@@ -424,9 +413,6 @@ public final class Engine: ObservableObject {
             }
             let restTotal = rest.reduce(0) { $0 + sizes[$1] }
             for i in rest { allow[i] = restTotal > 0 ? max(600, Int(Double(sizes[i]) * Double(left) / Double(restTotal))) : 0 }
-        }
-        if focusOnly, total <= budget {
-            for i in use.indices where !(focus.contains(use[i].kind) || ["abstract", "front", "body"].contains(use[i].kind)) { allow[i] = min(sizes[i], 600) }
         }
         var parts: [String] = []
         for (i, s) in use.enumerated() {
@@ -653,8 +639,6 @@ public final class Engine: ObservableObject {
             if !bad.isEmpty { throw FetchError.failed("\(bad.count) 篇没有完成：\n" + bad.joined(separator: "\n")) }
         }
     }
-
-    // MARK: 多篇对比
 
     // MARK: 引文核验用的页面文本
 

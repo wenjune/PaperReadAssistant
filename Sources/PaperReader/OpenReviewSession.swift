@@ -3,7 +3,7 @@ import PaperCore
 import WebKit
 
 /// 通过内置浏览器访问 OpenReview。OpenReview 有 Cloudflare 人机验证，普通网络请求会被拦；
-/// 在真正的浏览器环境里过一次验证后，就能直接调它的接口拿审稿意见和 PDF。
+/// 在真正的浏览器环境里过一次验证后，就能直接调它的接口拿论文信息、评分和 PDF。
 /// 浏览器只在需要时创建，空闲一分钟后销毁，平时不占内存。验证状态保存在系统的网站数据里，下次不用重新验证。
 @MainActor
 final class OpenReviewSession: NSObject {

@@ -276,15 +276,6 @@ public enum PDFText {
 
     // MARK: 页面图像（给多模态模型）
 
-    /// 整页渲染成 JPEG，长边不超过 maxDim 像素
-    public static func pageJPEG(_ page: PDFPage, maxDim: CGFloat = 1500, quality: CGFloat = 0.8) -> Data? {
-        let box = page.bounds(for: .cropBox)
-        guard box.width > 1, box.height > 1 else { return nil }
-        let scale = maxDim / max(box.width, box.height)
-        let img = page.thumbnail(of: NSSize(width: box.width * scale, height: box.height * scale), for: .cropBox)
-        return encode(img, type: .jpeg, quality: quality)
-    }
-
     /// 页面上的一块区域（页面坐标系）渲染成 PNG
     public static func regionPNG(_ page: PDFPage, rect: CGRect, scale: CGFloat = 2.5) -> Data? {
         let box = page.bounds(for: .cropBox)

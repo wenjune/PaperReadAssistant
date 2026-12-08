@@ -237,11 +237,10 @@ public struct Fetcher: Sendable {
 
 // MARK: - OpenReview 数据整理
 
-/// 把 OpenReview API 返回的 notes（审稿、回复、讨论、meta-review、决定）整理成 Markdown。
-/// 不同会议和年份的表单字段不一样，所以按字段原样输出，不写死字段名。
+/// 从 OpenReview API 返回的 notes 里取出论文标题和审稿评分（列表里显示的"评分"）。
+/// 不同会议和年份的表单字段不一样，评分取 rating 字段开头的数字。
 public enum OpenReviewFormat {
     public struct Result {
-        public var markdown: String
         public var title: String?
         public var scores: String?
         public var reviewCount: Int
@@ -256,116 +255,14 @@ public enum OpenReviewFormat {
         return "\(any)"
     }
 
-    static func who(_ note: [String: Any]) -> String {
-        let sig = ((note["signatures"] as? [String])?.first ?? "").split(separator: "/").last.map(String.init) ?? ""
-        if sig.hasPrefix("Reviewer_") { return "审稿人 " + sig.dropFirst("Reviewer_".count) }
-        if sig == "Authors" { return "作者" }
-        if sig.hasPrefix("Area_Chair") { return "领域主席（AC）" }
-        if sig.hasPrefix("Senior_Area_Chair") { return "高级领域主席（SAC）" }
-        if sig == "Program_Chairs" { return "程序主席（PC）" }
-        return sig.isEmpty ? "匿名" : sig.replacingOccurrences(of: "_", with: " ")
-    }
-
-    static func kind(_ note: [String: Any]) -> String {
-        let inv = ((note["invitations"] as? [String]) ?? []).joined(separator: " ")
-        if inv.contains("Official_Review") { return "review" }
-        if inv.contains("Meta_Review") { return "meta" }
-        if inv.contains("Decision") { return "decision" }
-        if inv.contains("Withdrawal") || inv.contains("Desk_Reject") { return "status" }
-        return "comment"
-    }
-
-    static func date(_ note: [String: Any], _ key: String) -> String {
-        guard let ms = (note[key] as? NSNumber)?.doubleValue else { return "" }
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd HH:mm"
-        return f.string(from: Date(timeIntervalSince1970: ms / 1000))
-    }
-
-    static func body(_ note: [String: Any], skip: Set<String> = []) -> String {
-        guard let content = note["content"] as? [String: Any] else { return "" }
-        // 常见字段按阅读顺序排在前面，其余按字母序
-        let pref = ["title", "summary", "paper_summary", "soundness", "presentation", "contribution", "informativeness", "strengths",
-                    "critical_strengths", "weaknesses", "critical_weaknesses", "questions", "questions_for_authors", "limitations",
-                    "rating", "confidence", "recommendation", "metareview", "decision", "comment", "rebuttal"]
-        let keys = content.keys.filter { !skip.contains($0) && !$0.hasPrefix("_") }.sorted { a, b in
-            let ia = pref.firstIndex(of: a) ?? 999, ib = pref.firstIndex(of: b) ?? 999
-            return ia != ib ? ia < ib : a < b
-        }
-        var out: [String] = []
-        for k in keys {
-            let v = value(content[k])
-            if v.isEmpty || k == "flag_for_ethics_review" && v.lowercased().hasPrefix("no") { continue }
-            out.append(v.count < 60 && !v.contains("\n") ? "**\(k)**：\(v)" : "**\(k)**\n\n\(v)")
-        }
-        return out.joined(separator: "\n\n")
-    }
-
     public static func format(notesJSON: Data, forumID: String) -> Result? {
         guard let root = try? JSONSerialization.jsonObject(with: notesJSON) as? [String: Any],
               let notes = root["notes"] as? [[String: Any]], !notes.isEmpty else { return nil }
         let cdate: ([String: Any]) -> Double = { ($0["cdate"] as? NSNumber)?.doubleValue ?? 0 }
-        let submission = notes.first { ($0["id"] as? String) == forumID }
-        let title = submission.map { value(($0["content"] as? [String: Any])?["title"]) }
-        let venue = submission.map { value(($0["content"] as? [String: Any])?["venue"]) } ?? ""
-        let others = notes.filter { ($0["id"] as? String) != forumID }.sorted { cdate($0) < cdate($1) }
-        var children: [String: [[String: Any]]] = [:]
-        for n in others { children[(n["replyto"] as? String) ?? forumID, default: []].append(n) }
-
-        let reviews = others.filter { kind($0) == "review" }
-        func score(_ n: [String: Any], _ k: String) -> String {
-            let v = value((n["content"] as? [String: Any])?[k])
-            return Rx(#"^\s*(\d+(?:\.\d+)?)"#).groups(v)?[1] ?? v
-        }
-        let ratings = reviews.map { score($0, "rating") }.filter { !$0.isEmpty }
-        let confs = reviews.map { score($0, "confidence") }.filter { !$0.isEmpty }
-
-        var md: [String] = []
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd HH:mm"
-        md.append("# OpenReview 审稿记录\n\n获取时间：\(fmt.string(from: Date()))" + (venue.isEmpty ? "" : "　状态：\(venue)"))
-        if !ratings.isEmpty {
-            md.append("**评分汇总**：\(ratings.joined(separator: " / "))" + (confs.isEmpty ? "" : "（置信度 \(confs.joined(separator: " / "))）"))
-        }
-
-        func thread(_ parent: String, depth: Int) {
-            for n in children[parent] ?? [] where kind(n) == "comment" || depth > 0 {
-                guard let id = n["id"] as? String else { continue }
-                md.append("\(String(repeating: "#", count: min(6, 3 + depth))) 回复 · \(who(n))（\(date(n, "cdate"))）\n\n\(body(n))")
-                thread(id, depth: depth + 1)
-            }
-        }
-
-        for n in reviews {
-            guard let id = n["id"] as? String else { continue }
-            var head = "## \(who(n))"
-            let r = score(n, "rating"), c = score(n, "confidence")
-            if !r.isEmpty { head += " · 评分 \(r)" }
-            if !c.isEmpty { head += " · 置信度 \(c)" }
-            var info = "提交于 \(date(n, "cdate"))"
-            if let t = (n["tmdate"] as? NSNumber)?.doubleValue, t - cdate(n) > 3_600_000 {
-                info += "，最后修改于 \(date(n, "tmdate"))（提交后改过，可能包含改分）"
-            }
-            md.append("\(head)\n\n\(info)\n\n\(body(n))")
-            thread(id, depth: 0)
-        }
-        for n in others where kind(n) == "meta" {
-            md.append("## Meta-Review · \(who(n))（\(date(n, "cdate"))）\n\n\(body(n))")
-            if let id = n["id"] as? String { thread(id, depth: 0) }
-        }
-        for n in others where kind(n) == "decision" || kind(n) == "status" {
-            md.append("## \(kind(n) == "decision" ? "录用决定" : "稿件状态变更")（\(date(n, "cdate"))）\n\n\(body(n))")
-        }
-        let general = (children[forumID] ?? []).filter { kind($0) == "comment" }
-        if !general.isEmpty {
-            md.append("## 其他讨论")
-            for n in general {
-                guard let id = n["id"] as? String else { continue }
-                md.append("### \(who(n))（\(date(n, "cdate"))）\n\n\(body(n))")
-                thread(id, depth: 1)
-            }
-        }
-        return Result(markdown: md.joined(separator: "\n\n"), title: (title ?? "").isEmpty ? nil : title,
-                      scores: ratings.isEmpty ? nil : ratings.joined(separator: "/"), reviewCount: reviews.count)
+        let title = notes.first { ($0["id"] as? String) == forumID }.map { value(($0["content"] as? [String: Any])?["title"]) }
+        let reviews = notes.filter { ($0["id"] as? String) != forumID && ((($0["invitations"] as? [String]) ?? []).joined(separator: " ")).contains("Official_Review") }
+            .sorted { cdate($0) < cdate($1) }
+        let ratings = reviews.map { Rx(#"^\s*(\d+(?:\.\d+)?)"#).groups(value(($0["content"] as? [String: Any])?["rating"]))?[1] ?? "" }.filter { !$0.isEmpty }
+        return Result(title: (title ?? "").isEmpty ? nil : title, scores: ratings.isEmpty ? nil : ratings.joined(separator: "/"), reviewCount: reviews.count)
     }
 }

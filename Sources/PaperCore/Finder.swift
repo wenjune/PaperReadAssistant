@@ -96,7 +96,6 @@ public enum Finder {
         return p   // 中文标题会在 applySources 里补上勾选的中文来源
     }
 
-    static let chineseSites = ["cnki.net", "wanfangdata.com.cn"]
 
     /// 检索来源清单。接口类（arXiv、OpenAlex）直接查它们的接口；站点类用网络搜索加 site: 限定到这个站点。
     /// 研究者在设置里勾选用哪些：关掉的来源不会去查，也不会让模型为它拟检索式，省时间和额度
