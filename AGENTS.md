@@ -8,7 +8,7 @@
 - 自测里不要访问真实钥匙串和真实网络：用 `MemorySecrets` 和 `MockLLM.session()`。
 - 提示词在 `Resources/prompts/`，保留一套跨学科流程。每篇论文用 `_persona.md` 生成 `reading-plan.json` 和可编辑的 `persona.md`（阅读身份），各对话都以它开头。
 - `devtool --caps`（不读钥匙串）列出各用途的模型支持哪些思考强度、实际发什么；`--caps --keys` 再向服务商的模型列表接口确认；`--probe <用途>` 逐档发极短的请求看服务端接受哪些档位；`--vision` 给论文阅读模型发一张小图，看能不能读图。模型能力的内置摘录在 `Sources/PaperCore/ModelCaps.swift`，新增模型时按官方文档补充。
-- API Key 由 `FileSecrets` 存在 `~/Library/Application Support/com.wenjune.paperreader/secrets.json`（0600）。第一次运行时会从旧的钥匙串条目迁移一次（这一次可能弹授权窗口），之后不再访问钥匙串。`devtool --ask / --guide / --links / --find / --quota / --caps --keys / --probe` 读的也是这个文件。
+- API Key 由 `FileSecrets` 存在 `~/Library/Application Support/com.wenjune.paperreader/secrets.json`（0600）。第一次运行时会从旧的钥匙串条目迁移一次（这一次可能弹授权窗口），迁移过会留下同目录的 `.keychain-migrated`，之后任何时候都不再访问钥匙串；缺的 Key 直接返回空。不要在读取 Key 时回退到钥匙串（会反复弹出输入密码的窗口）。`devtool --ask / --guide / --links / --find / --quota / --caps --keys / --probe` 读的也是这个文件。
 - 代码注释和界面文案用中文。
 - 模型：论文阅读（roles["strong"]，最好的模型：三个对话框、图表讲解、阅读记忆、阅读身份）、杂活（roles["util"]，可空：翻译、找论文和筛选、AI 分类、来源识别、整理关联、找全文、追问建议、论文日志和论文概览、压缩长对话；没配时用论文阅读模型的最低思考强度），外加备用（roles["backup"]，额度用尽时自动切换、恢复后切回，见 `Engine.call`）。以前的"对话"模型已合并，`role("chat")` 返回论文阅读模型。新增的模型调用按这个分工选 role。
 - 云端同步在 `Sources/PaperCore/CloudSync.swift`：同步记录在资料库的 `.sync/state.json`（上传过的文件的大小和修改时间、只在云端的论文），云端结构和本地资料库一致。对论文发起任何任务前，`Engine.start` 会先 `ensureLocal` 把只在云端的论文取回。`devtool --sync` 用真实配置同步并下载回来比对（不删本地文件）；devtool 不读 App 的资料库位置设置，要用 `PAPER_DATA_DIR` 指定，否则会用默认位置。

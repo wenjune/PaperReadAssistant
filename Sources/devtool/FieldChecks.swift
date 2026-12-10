@@ -560,6 +560,10 @@ extension Checks {
             let again = FileSecrets(url: su, migrateFromKeychain: false)
             let perm = (try? fm.attributesOfItem(atPath: su.path)[.posixPermissions] as? Int) ?? 0
             check("保存后重新打开还能读到，空值不保存，文件只有本人可读写", again.key(for: "p1") == "sk-123" && !again.hasKey(for: "p2") && perm == 0o600, String(perm, radix: 8))
+            // 配置文件已经存在：允许搬迁也不会去钥匙串，缺的 Key 直接返回空（以前会去钥匙串找，每次检索论文都弹出输入密码的窗口）
+            let mig = FileSecrets(url: su, migrateFromKeychain: true)
+            check("已有配置文件时不访问钥匙串；没填过的 Key（例如 OpenAlex）直接返回空，并记下已经搬过", mig.key(for: "openalex").isEmpty && mig.key(for: "p1") == "sk-123"
+                  && fm.fileExists(atPath: su.deletingLastPathComponent().appendingPathComponent(".keychain-migrated").path))
         }
 
         section("更新")

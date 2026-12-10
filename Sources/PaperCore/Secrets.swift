@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// API Key 的存放处。App 里用系统钥匙串；自测时用内存实现，避免碰真实钥匙串。
+/// API Key 的存放处。App 里用本机配置文件（FileSecrets）；自测时用内存实现。
 public protocol SecretStore: AnyObject {
     func key(for providerID: String) -> String
     func setKey(_ key: String, for providerID: String)
@@ -92,14 +92,20 @@ public final class FileSecrets: SecretStore {
         return base.appendingPathComponent("com.wenjune.paperreader/secrets.json")
     }
 
+    /// 记下已经从钥匙串搬过一次：之后无论缺哪个 Key 都不再碰钥匙串（每次碰都可能弹出输入密码的窗口）
+    var migratedMark: URL { url.deletingLastPathComponent().appendingPathComponent(".keychain-migrated") }
+
     public init(url: URL = FileSecrets.defaultURL, migrateFromKeychain: Bool = true) {
         self.url = url
-        self.allowKeychain = migrateFromKeychain
-        if migrateFromKeychain, !FileManager.default.fileExists(atPath: url.path) {
-            let old = KeychainSecrets()
-            let keys = old.all()
+        let fm = FileManager.default
+        // 只在第一次运行时从旧的钥匙串条目搬一次 Key（可能会问一次密码），之后永远不再访问钥匙串
+        guard migrateFromKeychain, !fm.fileExists(atPath: migratedMark.path) else { return }
+        if !fm.fileExists(atPath: url.path) {
+            let keys = KeychainSecrets().all()
             if !keys.isEmpty { save(keys) }
         }
+        try? fm.createDirectory(at: migratedMark.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? Data().write(to: migratedMark)
     }
 
     private func load() -> [String: String] {
@@ -118,23 +124,10 @@ public final class FileSecrets: SecretStore {
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    private var triedKeychain = false
-    private let allowKeychain: Bool
-
+    /// 只读配置文件。文件里没有这个 Key（例如没填过的可选 Key）就返回空，不去钥匙串找
     public func key(for id: String) -> String {
         lock.lock(); defer { lock.unlock() }
-        if let k = load()[id], !k.isEmpty { return k }
-        // 文件里没有：可能是第一次搬迁时钥匙串没给权限。每次启动最多再去钥匙串找一次，找到的补进文件
-        if allowKeychain, !triedKeychain {
-            triedKeychain = true
-            let old = KeychainSecrets().all()
-            var d = load()
-            var changed = false
-            for (k, v) in old where (d[k] ?? "").isEmpty && !v.isEmpty { d[k] = v; changed = true }
-            if changed { save(d) }
-            return d[id] ?? ""
-        }
-        return ""
+        return load()[id] ?? ""
     }
 
     public func setKey(_ key: String, for id: String) {
