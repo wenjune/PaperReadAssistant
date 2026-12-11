@@ -39,3 +39,4 @@
 - 个性化设置（研究方向、画像、阅读记忆、开场问题等）存在资料库根目录的 `personal.json`（`Sources/PaperCore/Personal.swift`），`Store.saveConfig` 同时写它、`loadConfig` 以它为准；云端同步上传它和 `usage.json`，拉取时新的为准（`Engine.adoptPersonal`），使用痕迹合并（`Store.mergeUsage`）。新增跟着研究者走的设置时加进 `PersonalSettings`。
 - 检查更新先读 `https://github.com/<仓库>/releases.atom`（`Updater.pickAtom`，测试版靠标题里的"测试版"判断，安装包地址按约定拼），拿不到再用 GitHub 接口。发布标题格式不要改。
 - 论文概览（summary.txt，标题下和列表里显示）由 `afterAnswer` 根据阅读对话更新（_followup.md 的 overview 字段，和追问建议同一次杂活调用），只有问过问题的论文才有。重新回答用 `ChatMsg.asked / quote / customDisplay` 原样再问，图表提问带上原截图。
+- 多设备同步时，`threads.json`、`annotations.json`、`translations.json`、`log.json` 两边都改过时按内容合并（`Engine.mergeable / Engine.merge`，MultiDevice.swift）：对话按对话 id、消息按消息 id 合并，其余按 id 或时间合并；其他文件仍是修改时间新的为准、另一份放 .conflicts。只是查看不要写文件：没有保存过的对话用 `Engine.defaultThread`（"t_1" / "notes" / "links"，id 固定，两台设备能对上），第一次发消息时才保存。合并的代价：一边删掉的消息或对话，另一边还有的话会回来。

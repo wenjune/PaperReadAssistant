@@ -125,7 +125,8 @@ struct ReadingTab: View {
 
     var body: some View {
         if let pid = state.currentID, let d = state.detail {
-            let threads = d.threads.filter { $0.kind == "read" }
+            let saved = d.threads.filter { $0.kind == "read" }
+            let threads = saved.isEmpty ? [Engine.defaultThread("t_1")] : saved
             VStack(spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 3) {

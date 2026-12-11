@@ -108,6 +108,20 @@ extension Engine {
                 for (rel, f) in files where rec[rel] != f && f.mtime > (rec[rel]?.mtime ?? 0) && local[rel] != f {
                     if rel == "paper.pdf", local[rel] == nil { rec[rel] = f; continue }   // PDF 等要看原文时再下载
                     let dest = dir.appendingPathComponent(rel)
+                    // 对话、批注、翻译记录、论文日志：两边都改过时合并，不按"新的为准"整份覆盖（否则一边的对话会丢）
+                    if Engine.mergeable.contains(rel), let l = local[rel], l != rec[rel] {
+                        let tmp = store.root.appendingPathComponent(".sync/merge-\(UUID().uuidString)")
+                        defer { try? store.fm.removeItem(at: tmp) }
+                        guard (try? await backend.get(remoteDir(pid) + "/" + rel, to: tmp)) != nil else { continue }
+                        guard target == syncTarget else { return (added, updated, deleted) }
+                        if let mine = try? Data(contentsOf: dest), let theirs = try? Data(contentsOf: tmp), let merged = Engine.merge(rel, local: mine, remote: theirs) {
+                            try? merged.write(to: dest, options: .atomic)
+                            // 记成"已经同步到云端那一版"：合并后的本地文件和它不同，接下来会上传，另一台设备再拉下来
+                            rec[rel] = f
+                            got = true
+                        }
+                        continue
+                    }
                     if let l = local[rel], l != rec[rel] {
                         // 两边都改过：新的为准，另一份留在 .conflicts
                         if l.mtime >= f.mtime { continue }
@@ -150,5 +164,47 @@ extension Engine {
         var tomb = await remoteJSON(backend, ".sync/deleted.json", [String: Double].self) ?? [:]
         for id in ids { tomb[id] = Date().timeIntervalSince1970 }
         try? await putJSON(backend, tomb, ".sync/deleted.json")
+    }
+}
+
+extension Engine {
+    /// 两台设备都改过时按内容合并的文件
+    static let mergeable: Set<String> = ["threads.json", "annotations.json", "translations.json", "log.json"]
+
+    /// 合并本机和云端的同一个文件：对话按对话、消息合并；批注和翻译记录按 id 合并；论文日志按时间合并
+    nonisolated static func merge(_ rel: String, local: Data, remote: Data) -> Data? {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        switch rel {
+        case "threads.json":
+            guard let a = try? JSONDecoder().decode([ChatThread].self, from: local), let b = try? JSONDecoder().decode([ChatThread].self, from: remote) else { return nil }
+            var out = a
+            for t in b {
+                guard let i = out.firstIndex(where: { $0.id == t.id }) else { out.append(t); continue }
+                var m = out[i]
+                let mineLast = m.messages.last?.time ?? m.created, theirsLast = t.messages.last?.time ?? t.created
+                var ids = Set(m.messages.map(\.id))
+                let extra = t.messages.filter { ids.insert($0.id).inserted }
+                if !extra.isEmpty {
+                    m.messages = (m.messages + extra).sorted { $0.time < $1.time }
+                    // 消息变了：较早部分的摘要对不上了，下次再压缩
+                    m.summary = nil; m.summarized = nil
+                }
+                // 标题、追问建议以最近聊过的那一边为准
+                if theirsLast > mineLast { m.title = t.title; m.suggestions = t.suggestions }
+                out[i] = m
+            }
+            return try? enc.encode(out)
+        case "log.json":
+            guard let a = try? JSONDecoder().decode([PaperLogEntry].self, from: local), let b = try? JSONDecoder().decode([PaperLogEntry].self, from: remote) else { return nil }
+            var seen = Set(a.map { "\($0.time)|\($0.text)" })
+            return try? enc.encode(Array((a + b.filter { seen.insert("\($0.time)|\($0.text)").inserted }).sorted { $0.time < $1.time }.suffix(200)))
+        default:
+            // 批注、翻译记录：按 id 合并，同一条两边都有时用本机的
+            guard let a = try? JSONSerialization.jsonObject(with: local) as? [[String: Any]], let b = try? JSONSerialization.jsonObject(with: remote) as? [[String: Any]] else { return nil }
+            var ids = Set(a.compactMap { $0["id"] as? String })
+            let merged = a + b.filter { ($0["id"] as? String).map { ids.insert($0).inserted } ?? false }
+            return try? JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
+        }
     }
 }

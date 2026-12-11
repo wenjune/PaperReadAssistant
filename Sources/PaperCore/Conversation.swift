@@ -88,14 +88,29 @@ extension Engine {
     /// 阅读对话（没有时建一个）
     public func readThreads(_ pid: String) -> [ChatThread] {
         let all = store.threads(pid).filter { $0.kind == "read" }
-        if !all.isEmpty { return all }
-        let t = ChatThread(kind: "read", title: "对话 1")
-        store.saveThreads(pid, store.threads(pid) + [t])
-        return [t]
+        // 还没有对话：给一个默认的"对话 1"，先不写文件（只是打开看一眼不应该产生改动，否则换设备同步时会盖掉另一台的对话）
+        return all.isEmpty ? [Engine.defaultThread("t_1")] : all
+    }
+
+    /// 还没保存过的对话：id 固定，两台设备上的"对话 1"、笔记、关联对话合并时能对上
+    public nonisolated static func defaultThread(_ tid: String) -> ChatThread {
+        switch tid {
+        case "notes": return ChatThread(id: "notes", kind: "notes", title: "笔记")
+        case "links": return ChatThread(id: "links", kind: "links", title: "关联")
+        default: return ChatThread(id: tid, kind: "read", title: "对话 1")
+        }
+    }
+
+    /// 这篇论文里的某个对话；还没保存过的给默认的
+    func threadOrDefault(_ pid: String, _ tid: String) -> ChatThread? {
+        if let t = store.threads(pid).first(where: { $0.id == tid }) { return t }
+        return ["t_1", "notes", "links"].contains(tid) ? Engine.defaultThread(tid) : nil
     }
 
     @discardableResult
     public func newThread(_ pid: String) -> ChatThread {
+        // 默认的"对话 1"还没保存过时，先把它存下来，免得新对话出来后它不见了
+        if !store.threads(pid).contains(where: { $0.kind == "read" }) { store.saveThreads(pid, store.threads(pid) + [Engine.defaultThread("t_1")]) }
         let n = store.threads(pid).filter { $0.kind == "read" }.count + 1
         let t = ChatThread(kind: "read", title: "对话 \(n)")
         store.saveThreads(pid, store.threads(pid) + [t])
@@ -105,10 +120,7 @@ extension Engine {
 
     /// 笔记、关联的对话：每篇各一个，id 固定
     public func thread(_ pid: String, kind: String) -> ChatThread {
-        if let t = store.threads(pid).first(where: { $0.id == kind }) { return t }
-        let t = ChatThread(id: kind, kind: kind, title: kind == "notes" ? "笔记" : "关联")
-        store.saveThreads(pid, store.threads(pid) + [t])
-        return t
+        store.threads(pid).first { $0.id == kind } ?? Engine.defaultThread(kind)
     }
 
     public func renameThread(_ pid: String, _ tid: String, _ title: String) {
@@ -129,6 +141,7 @@ extension Engine {
 
     public func updateThread(_ pid: String, _ tid: String, _ change: (inout ChatThread) -> Void) {
         var all = store.threads(pid)
+        if !all.contains(where: { $0.id == tid }), let t = threadOrDefault(pid, tid) { all.append(t) }
         guard let i = all.firstIndex(where: { $0.id == tid }) else { return }
         change(&all[i])
         store.saveThreads(pid, all)
@@ -226,7 +239,7 @@ extension Engine {
                     material: String = "", extra: (@MainActor () async -> String)? = nil) -> LiveRun {
         start(kind: "chat", pid: pid, module: tid, title: image == nil ? "回答" : "图表讲解", key: "\(pid):ask:\(tid)") { [unowned self] run in
             guard let meta = self.store.meta(pid), let info = self.store.textInfo(pid) else { throw FetchError.failed("还没有全文：请先获取全文或拖入 PDF") }
-            guard let thread = self.store.threads(pid).first(where: { $0.id == tid }) else { throw FetchError.failed("这个对话已经不存在了") }
+            guard let thread = self.threadOrDefault(pid, tid) else { throw FetchError.failed("这个对话已经不存在了") }
             await self.ensurePersona(run, pid)
             try Task.checkCancellation()
             let kind = thread.kind

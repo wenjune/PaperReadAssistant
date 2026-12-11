@@ -406,7 +406,7 @@ final class AppState: ObservableObject {
         d.usage = d.threads.flatMap(\.messages).compactMap(\.usage).reduce(Usage()) { Usage(input: $0.input + $1.input, output: $0.output + $1.output) }
         if detail?.sourceTime != d.sourceTime { pages = nil; citeTarget = nil }
         detail = d
-        if !d.threads.contains(where: { $0.id == currentThread && $0.kind == "read" }) { currentThread = d.threads.last { $0.kind == "read" }?.id ?? "" }
+        if !d.threads.contains(where: { $0.id == currentThread && $0.kind == "read" }) { currentThread = d.threads.last { $0.kind == "read" }?.id ?? "t_1" }
         if pages == nil, d.hasText { pages = engine.pages(for: pid) }
     }
 

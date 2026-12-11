@@ -636,6 +636,29 @@ extension Checks {
             await rmB()
             await ea.syncAll()
             check("一台设备删除，另一台同步后也删除", sa.meta("p_x") == nil)
+            // AI 对话跟着论文走：换一台设备也在；两台设备都聊过时合并，不丢
+            func msgs(_ n: Int, _ who: String) -> [ChatMsg] { (0..<n).map { i in var m = ChatMsg(role: i % 2 == 0 ? "user" : "assistant", content: "\(who) 第 \(i) 条"); m.id = "\(who)-\(i)"; m.time = Double(1000 + i); return m } }
+            sa.upsert([PaperMeta(id: "p_chat", title: "对话同步")])
+            var ta = ChatThread(id: "t_1", kind: "read", title: "对话 1"); ta.messages = msgs(2, "A")
+            sa.saveThreads("p_chat", [ta])
+            await ea.syncAll()
+            await eb.syncAll()
+            try? await eb.ensureLocal("p_chat")
+            check("在一台设备上的 AI 对话，另一台设备上也在", sb.threads("p_chat").first?.messages.count == 2)
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            ta.messages = msgs(4, "A")
+            sa.saveThreads("p_chat", [ta])
+            await ea.syncAll()
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
+            // B 还没同步到 A 新问的两条：只是切到笔记、关联标签看一眼，又在新对话里问了一个问题
+            _ = eb.thread("p_chat", kind: "notes"); _ = eb.thread("p_chat", kind: "links"); _ = eb.readThreads("p_chat")
+            let tb = eb.newThread("p_chat")
+            eb.updateThread("p_chat", tb.id) { $0.messages = msgs(2, "B") }
+            await eb.syncAll()
+            await ea.syncAll()
+            let onA = sa.threads("p_chat"), onB = sb.threads("p_chat")
+            func count(_ t: [ChatThread]) -> Int { t.flatMap(\.messages).count }
+            check("两台设备都聊过：两边的对话合并，谁都不丢（A 的 4 条 + B 的 2 条）", count(onA) == 6 && count(onB) == 6 && onA.first { $0.id == "t_1" }?.messages.count == 4, "A \(count(onA)) B \(count(onB))")
             // 个性化设置和使用痕迹跟着研究者走
             var ca = ea.config
             ca.focus = "城市三维重建"; ca.readingMemory = "- 先讲直觉再讲公式"
