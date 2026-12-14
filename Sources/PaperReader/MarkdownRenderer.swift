@@ -39,12 +39,15 @@ enum MarkdownRenderer {
     }
 
     static func render(_ md: String, pages: PaperPages?, _ o: Options = Options()) -> NSAttributedString {
-        let (text, cites) = CiteParser.extract(md)
+        let (cited, cites) = CiteParser.extract(md)
+        // 公式先换成占位符，免得 Markdown 解析把 \( \[ 当成转义、把 _ ^ 当成强调
+        let (text, formulas) = MathRenderer.extract(cited)
         let out = NSMutableAttributedString()
         let opts = AttributedString.MarkdownParsingOptions(allowsExtendedAttributes: true, interpretedSyntax: .full,
                                                            failurePolicy: .returnPartiallyParsedIfPossible)
         guard let parsed = try? AttributedString(markdown: text, options: opts) else {
             out.append(NSAttributedString(string: text, attributes: [.font: font(o.size), .foregroundColor: NSColor.labelColor]))
+            MathRenderer.insert(out, formulas, size: o.size)
             return out
         }
 
@@ -221,6 +224,7 @@ enum MarkdownRenderer {
         }
         endBlock()
         insertCitations(out, cites, pages)
+        MathRenderer.insert(out, formulas, size: o.size)
         if o.streaming {
             out.append(NSAttributedString(string: " ▍", attributes: [.font: font(o.size), .foregroundColor: NSColor.controlAccentColor]))
         }
