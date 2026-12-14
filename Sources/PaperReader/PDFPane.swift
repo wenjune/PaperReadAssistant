@@ -55,8 +55,16 @@ final class ReaderPDFView: PDFView {
         let p = convert(event.locationInWindow, from: nil)
         if tool == nil, event.clickCount == 1, let page = page(for: p, nearest: false) {
             let pt = convert(p, to: page)
-            if let a = page.annotations.first(where: { $0.bounds.insetBy(dx: -1, dy: -2).contains(pt) && (isOwnNote?($0) ?? false) }), let id = a.userName {
-                if id.hasPrefix("tr:") { showTranslation(String(id.dropFirst(3)), near: a, on: page) } else { onNoteHit?(id) }
+            // 翻译标记：点「译」字标签或竖线直接看译文；点在译过的文字上时，没有拖选（只是单击）才看译文，拖选照常选文字
+            if let m = page.annotations.compactMap({ $0 as? TransMark }).first(where: { $0.hit(pt) != nil && (isOwnNote?($0) ?? false) }), let id = m.userName {
+                if m.hit(pt) == "tag" { showTranslation(String(id.dropFirst(3)), near: m, on: page); return }
+                super.mouseDown(with: event)
+                if selectionInfo == nil || (currentSelection?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { showTranslation(String(id.dropFirst(3)), near: m, on: page) }
+                else if tool == nil { showSelectionBar() }
+                return
+            }
+            if let a = page.annotations.first(where: { !($0 is TransMark) && $0.bounds.insetBy(dx: -1, dy: -2).contains(pt) && (isOwnNote?($0) ?? false) }), let id = a.userName {
+                onNoteHit?(id)
                 return
             }
         }
@@ -220,6 +228,10 @@ struct PDFKitView: NSViewRepresentable {
     /// 左右对照时用来同步页码
     var syncPage: Int? = nil
     var onPage: (Int) -> Void = { _ in }
+    /// 记住阅读位置用的键：重新打开、来回切换时回到上次看到的地方
+    var positionKey: String = ""
+    /// 当前第几页（从 1 开始）、共几页
+    var onPageInfo: (Int, Int) -> Void = { _, _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -252,6 +264,7 @@ struct PDFKitView: NSViewRepresentable {
             c.added = []
             c.renderNotes()
             c.observe()
+            c.restorePosition()
             // 界面自检：模拟"选了高亮工具后拖选一段文字再松开"
             if let t = ProcessInfo.processInfo.environment["PAPER_TEST_ANNOT"] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak v] in
@@ -312,6 +325,38 @@ struct PDFKitView: NSViewRepresentable {
         var matchIndex = 0
         var lastFind = ""
         var shownNotes: [PDFNote] = []
+        var scrollToken: NSObjectProtocol?
+        var saveWork: DispatchWorkItem?
+        /// 恢复位置之前不记录（刚加载时会先停在第一页）
+        var restoring = false
+
+        /// 回到上次看到的位置（页、页内位置、缩放）
+        func restorePosition() {
+            guard let v = view, let doc = v.document, let key = parent?.positionKey, !key.isEmpty else { reportPage(); return }
+            guard let p = UserDefaults.standard.dictionary(forKey: "pdfpos:" + key), let i = p["page"] as? Int, let page = doc.page(at: min(max(i, 0), doc.pageCount - 1)) else { reportPage(); return }
+            restoring = true
+            if let s = p["scale"] as? Double, p["auto"] as? Bool == false { v.autoScales = false; v.scaleFactor = CGFloat(s) }
+            let pt = CGPoint(x: p["x"] as? Double ?? 0, y: p["y"] as? Double ?? Double(page.bounds(for: .cropBox).maxY))
+            // 等视图有了尺寸再跳，否则会被系统的初始布局拉回第一页
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak v] in
+                v?.go(to: PDFDestination(page: page, at: pt))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                    if let v, v.currentPage != page { v.go(to: PDFDestination(page: page, at: pt)) }
+                    self?.restoring = false
+                    self?.reportPage()
+                }
+            }
+        }
+
+        func savePosition() {
+            guard !restoring, let v = view, let doc = v.document, let key = parent?.positionKey, !key.isEmpty, let dest = v.currentDestination, let page = dest.page else { return }
+            UserDefaults.standard.set(["page": doc.index(for: page), "x": Double(dest.point.x), "y": Double(dest.point.y), "scale": Double(v.scaleFactor), "auto": v.autoScales], forKey: "pdfpos:" + key)
+        }
+
+        func reportPage() {
+            guard let v = view, let doc = v.document else { return }
+            parent?.onPageInfo((v.currentPage.map { doc.index(for: $0) } ?? 0) + 1, doc.pageCount)
+        }
         var shownTrans: [TransNote] = []
         var added: [PDFAnnotation] = []
         var token: NSObjectProtocol?
@@ -344,33 +389,15 @@ struct PDFKitView: NSViewRepresentable {
                     added.append(a)
                 }
             }
-            // 翻译过的文字：和高亮、下划线区分开——柔和的蓝紫色细虚线框住每一行，起点左上角挂一个半透明的「译」字小标签；点框或标签都能再看译文
-            let ink = NSColor(srgbRed: 0.36, green: 0.40, blue: 0.72, alpha: 1)
+            // 翻译过的文字：浅色底标出每一行，左边一条竖线，竖线顶端挂一个「译」字标签；点任何一处都能再看译文
             for t in shownTrans {
                 guard let page = doc.page(at: t.page - 1) else { continue }
                 let lines = (t.rects ?? []).filter { $0.count == 4 }.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }
-                for r in lines {
-                    let a = PDFAnnotation(bounds: r.insetBy(dx: -1.5, dy: -1), forType: .square, withProperties: nil)
-                    a.color = ink.withAlphaComponent(0.55)
-                    a.interiorColor = ink.withAlphaComponent(0.04)
-                    let b = PDFBorder()
-                    b.lineWidth = 0.8
-                    b.style = .dashed
-                    b.dashPattern = [2.5, 2]
-                    a.border = b
-                    a.userName = "tr:" + t.id
-                    page.addAnnotation(a)
-                    added.append(a)
-                }
-                if let first = lines.max(by: { $0.maxY < $1.maxY }) {
-                    // 起点的左上方，不压住正文
-                    let h: CGFloat = 9, w: CGFloat = 11
-                    let tag = TransBadge(bounds: CGRect(x: first.minX - 2, y: first.maxY + 0.5, width: w, height: h), forType: .square, withProperties: nil)
-                    tag.ink = ink
-                    tag.userName = "tr:" + t.id
-                    page.addAnnotation(tag)
-                    added.append(tag)
-                }
+                guard !lines.isEmpty else { continue }
+                let mark = TransMark(lines: lines)
+                mark.userName = "tr:" + t.id
+                page.addAnnotation(mark)
+                added.append(mark)
             }
         }
 
@@ -380,14 +407,28 @@ struct PDFKitView: NSViewRepresentable {
             pageToken = NotificationCenter.default.addObserver(forName: .PDFViewPageChanged, object: v, queue: .main) { [weak self] _ in
                 guard let self, let v = self.view, let doc = v.document, let cur = v.currentPage else { return }
                 self.parent?.onPage(doc.index(for: cur))
+                self.reportPage()
+            }
+            // 滚动时（停下 0.4 秒后）记下位置
+            if let clip = v.documentView?.enclosingScrollView?.contentView ?? (v.subviews.first as? NSScrollView)?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                scrollToken = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+                    self?.saveWork?.cancel()
+                    let w = DispatchWorkItem { self?.savePosition() }
+                    self?.saveWork = w
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
+                }
             }
             token = NotificationCenter.default.addObserver(forName: .PDFViewAnnotationHit, object: v, queue: .main) { [weak self] note in
-                guard let a = note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation, let id = a.userName, self?.added.contains(a) == true else { return }
+                guard let a = note.userInfo?["PDFAnnotationHit"] as? PDFAnnotation, let id = a.userName, !id.hasPrefix("tr:"), self?.added.contains(a) == true else { return }
                 self?.parent?.onNoteClick(id)
             }
         }
 
-        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+        deinit {
+            if let token { NotificationCenter.default.removeObserver(token) }
+            if let scrollToken { NotificationCenter.default.removeObserver(scrollToken) }
+        }
 
         func jump(_ t: CiteTarget) {
             guard let v = view, let doc = v.document, let page = doc.page(at: min(max(t.page, 1), doc.pageCount) - 1) else { return }
@@ -500,6 +541,8 @@ struct PDFPane: View {
     @State private var tool: String?
     /// 0 原文，1 译文
     @State private var viewMode = 0
+    /// 当前第几页、共几页
+    @State private var pageInfo = (0, 0)
     @State private var editing: String?
 
     var findField: some View {
@@ -539,8 +582,20 @@ struct PDFPane: View {
                    translationFor: { state.engine.savedTranslation(pid, $0) },
                    onTranslate: { text, page, rects, done in state.engine.translateSnippet(pid, text: text, page: page, rects: rects, layer: translated ? "tr" : nil) { done($0) } },
                    transNotes: d.translations.filter { ($0.layer == "tr") == translated && $0.rects != nil },
-                   onTransAction: { key, t in transAction(pid, key, t) })
+                   onTransAction: { key, t in transAction(pid, key, t) },
+                   positionKey: pid + (translated ? ":tr" : ""),
+                   onPageInfo: { cur, total in if pageInfo != (cur, total) { pageInfo = (cur, total) } })
             .id(pid + (translated ? ":tr" : "") + ":\(state.engine.pdfVersion)")
+            // 右下角：当前第几页 / 共几页
+            .overlay(alignment: .bottomTrailing) {
+                if pageInfo.1 > 0 {
+                    Text("\(pageInfo.0) / \(pageInfo.1) 页").font(.caption.monospacedDigit().weight(.medium))
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1)))
+                        .padding(12).allowsHitTesting(false)
+                }
+            }
     }
 
     var toolButtons: some View {
@@ -550,7 +605,11 @@ struct PDFPane: View {
                 .toggleStyle(.button).help("批注列表：写批注内容、让 AI 总结、存入笔记")
             Toggle(isOn: $state.regionMode) { Image(systemName: "rectangle.dashed") }.toggleStyle(.button)
                 .help("框选提问：在页面上拖出一块区域（图、表、公式），让模型讲解")
-            Button { state.showPDF = false } label: { Image(systemName: "sidebar.right") }.help("收起原文")
+            // 显示、收起原文和进入沉浸阅读都在窗口顶部的工具栏；沉浸阅读时工具栏隐藏，这里放一个退出按钮
+            if state.immersive {
+                Button { state.immersive = false } label: { Label("退出沉浸", systemImage: "arrow.down.right.and.arrow.up.left") }
+                    .help("退出沉浸阅读（Esc）")
+            }
         }.fixedSize()
     }
 
@@ -585,7 +644,7 @@ struct PDFPane: View {
             content
         }
         .sheet(isPresented: Binding(get: { region != nil }, set: { if !$0 { region = nil } })) { regionSheet }
-        .onExitCommand { tool = nil }
+        .onExitCommand { if tool != nil { tool = nil } else if state.immersive { state.immersive = false } }
     }
 
     @ViewBuilder var content: some View {
@@ -861,21 +920,51 @@ struct AnnotTools: View {
 }
 
 
-/// 翻译标记的小标签：半透明的圆角底，中间一个「译」字。自己画，不用 PDF 自带的文字注释（字形会糊）
-final class TransBadge: PDFAnnotation {
-    var ink: NSColor = .systemIndigo
+/// 翻译标记：每一行淡淡的底色、左边一条竖线、竖线顶端一个「译」字标签。自己画（PDF 自带的文字注释字形会糊），颜色不透明，放大缩小都清楚
+final class TransMark: PDFAnnotation {
+    static let ink = NSColor(srgbRed: 0.27, green: 0.35, blue: 0.86, alpha: 1)
+    let lines: [CGRect]
+    let barX: CGFloat
+    let top: CGFloat, bottom: CGFloat
+    static let tagW: CGFloat = 13, tagH: CGFloat = 10
+
+    init(lines: [CGRect]) {
+        self.lines = lines
+        let minX = lines.map(\.minX).min() ?? 0
+        barX = minX - 3.5
+        top = lines.map(\.maxY).max() ?? 0
+        bottom = lines.map(\.minY).min() ?? 0
+        let union = lines.reduce(lines[0]) { $0.union($1) }
+        let b = CGRect(x: barX - Self.tagW - 2, y: bottom - 1, width: union.maxX - (barX - Self.tagW - 2) + 1, height: top - bottom + 2)
+        super.init(bounds: b, forType: .square, withProperties: nil)
+        color = .clear
+        let nb = PDFBorder(); nb.lineWidth = 0; border = nb
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// 点到哪里："tag"（标签或竖线）、"line"（译过的文字）或不在标记上
+    func hit(_ pt: CGPoint) -> String? {
+        if pt.x <= barX + 1.5, pt.x >= barX - Self.tagW - 2, pt.y >= bottom - 1, pt.y <= top + 1 { return "tag" }
+        return lines.contains { $0.insetBy(dx: -1, dy: -1).contains(pt) } ? "line" : nil
+    }
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
-        let r = bounds
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        let path = NSBezierPath(roundedRect: r, xRadius: 2.5, yRadius: 2.5)
-        ink.withAlphaComponent(0.62).setFill()
-        path.fill()
-        let font = NSFont.systemFont(ofSize: r.height * 0.78, weight: .semibold)
-        let text = NSAttributedString(string: "译", attributes: [.font: font, .foregroundColor: NSColor.white.withAlphaComponent(0.95)])
+        // 每一行的底色
+        Self.ink.withAlphaComponent(0.10).setFill()
+        for r in lines { NSBezierPath(roundedRect: r.insetBy(dx: -1, dy: -0.5), xRadius: 1.5, yRadius: 1.5).fill() }
+        // 左边的竖线
+        Self.ink.setFill()
+        NSBezierPath(roundedRect: CGRect(x: barX - 1, y: bottom - 0.5, width: 2, height: top - bottom + 1), xRadius: 1, yRadius: 1).fill()
+        // 竖线顶端左侧的「译」字标签
+        let tag = CGRect(x: barX - Self.tagW - 1, y: top - Self.tagH, width: Self.tagW, height: Self.tagH)
+        NSBezierPath(roundedRect: tag, xRadius: 2.5, yRadius: 2.5).fill()
+        let font = NSFont.systemFont(ofSize: 7.6, weight: .bold)
+        let text = NSAttributedString(string: "译", attributes: [.font: font, .foregroundColor: NSColor.white])
         let size = text.size()
-        text.draw(at: CGPoint(x: r.midX - size.width / 2, y: r.midY - size.height / 2 + font.descender * 0.15))
+        text.draw(at: CGPoint(x: tag.midX - size.width / 2, y: tag.midY - size.height / 2 + 0.3))
         NSGraphicsContext.restoreGraphicsState()
     }
 }

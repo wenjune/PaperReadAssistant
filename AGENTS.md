@@ -32,7 +32,7 @@
 - 图片 PDF 加文字层：`Engine.autoTextLayer`（原文和译文都检查，`needsTextLayer` 判断一半以上的页没有文字才处理）。
 - 研究者能改的提示词只有阅读边界（`custom.json` 的 rules）和阅读记忆；以前的整份覆盖、补充要求（adds）在启动时由 `retireOverrides / migrateAdditions / mergeAdds` 迁移进阅读边界。
 - GitHub 仓库是 `wenjune/PaperReadAssistant`（以前叫 `wenjune/-`，GitHub 会重定向旧地址），`Updater.repo` 和 `release.sh` 的 `REPO` 要一致。
-- 选中翻译：`TransNote.rects / layer` 记下选中的位置，`PDFKitView.transNotes` 画成蓝紫色细虚线框加一个半透明「译」字小标（`TransBadge` 自己画）（annotation userName 是 "tr:<id>"），点到时 `ReaderPDFView.showTranslation` 在原处弹出 `TransPopover`。可拖动的分隔线统一用 `SplitBox`（Sources/PaperReader/SplitBox.swift），位置存在 UserDefaults 的 `split:<key>`，不要再用 HSplitView / VSplitView。
+- 选中翻译：`TransNote.rects / layer` 记下选中的位置，`PDFKitView.transNotes` 画成 `TransMark`（每行底色、左侧竖线、「译」字标签，自己画；userName 是 "tr:<id>"），点标签直接、点文字单击时由 `ReaderPDFView.showTranslation` 在原处弹出 `TransPopover`。可拖动的分隔线统一用 `SplitBox`（Sources/PaperReader/SplitBox.swift），位置存在 UserDefaults 的 `split:<key>`，不要再用 HSplitView / VSplitView。
 - 设置里的文本（阅读边界、阅读记忆）编辑时只改草稿，点「保存」才写入；切换离开时由 `PromptSettings.confirmLeave` 询问。不要做按键即保存，会打断输入。
 - 左侧的固定项：`collectionFilter` 为 "" 全部论文、"_recent" 在读（`AppState.recentIDs`，按 lastOpened 取前 `config.recentCount` 篇）、"_none" 未分类；以 "_" 开头的都不是文件夹，不能拖入、不能改名。空状态统一用 `EmptyState`（PDFPane.swift）。
 - 左侧列表：`AppState.outlineMode` 为真时（全部论文或某个文件夹、没有搜索和筛选）显示成树（`outlineItems`：文件夹 → 子文件夹 → 里面的论文，`expandedFolders` 记住展开的文件夹，默认收起），否则平铺 `visibleRows`。文件夹行是 `FolderRow`，吸顶的上级由 `SidebarView.stickyChain` 根据各行的屏幕位置算出。`locateCurrent()` 展开当前论文的文件夹并滚过去。界面自检 `PAPER_TEST_ACTION=locate`。
@@ -40,3 +40,4 @@
 - 检查更新先读 `https://github.com/<仓库>/releases.atom`（`Updater.pickAtom`，测试版靠标题里的"测试版"判断，安装包地址按约定拼），拿不到再用 GitHub 接口。发布标题格式不要改。
 - 论文概览（summary.txt，标题下和列表里显示）由 `afterAnswer` 根据阅读对话更新（_followup.md 的 overview 字段，和追问建议同一次杂活调用），只有问过问题的论文才有。重新回答用 `ChatMsg.asked / quote / customDisplay` 原样再问，图表提问带上原截图。
 - 多设备同步时，`threads.json`、`annotations.json`、`translations.json`、`log.json` 两边都改过时按内容合并（`Engine.mergeable / Engine.merge`，MultiDevice.swift）：对话按对话 id、消息按消息 id 合并，其余按 id 或时间合并；其他文件仍是修改时间新的为准、另一份放 .conflicts。只是查看不要写文件：没有保存过的对话用 `Engine.defaultThread`（"t_1" / "notes" / "links"，id 固定，两台设备能对上），第一次发消息时才保存。合并的代价：一边删掉的消息或对话，另一边还有的话会回来。
+- 原文的阅读位置按论文和原文/译文记在 UserDefaults 的 `pdfpos:<论文id>[:tr]`（`PDFKitView.Coordinator.savePosition / restorePosition`）。沉浸阅读是 `AppState.immersive`（RootView 只显示 PDFPane，`EscKey` 监听 Esc），界面自检 `PAPER_IMMERSIVE=1`。悬停提示的延迟在 `applicationDidFinishLaunching` 里设 `NSInitialToolTipDelay`。

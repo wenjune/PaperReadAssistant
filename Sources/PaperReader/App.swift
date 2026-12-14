@@ -56,6 +56,7 @@ struct PaperReaderApp: App {
                 Button("下一篇") { state.stepPaper(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option])
                 Divider()
                 Button("显示或隐藏原文") { state.togglePDF() }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("沉浸阅读") { if state.currentID != nil { state.immersive.toggle() } }.keyboardShortcut("f", modifiers: [.command, .control])
                 Button("框选图表提问") { if !state.showPDF { state.togglePDF() }; state.regionMode = true }.keyboardShortcut("g", modifiers: [.command, .shift])
                 Divider()
                 Button("存储管理…") { state.sheet = .storage }
@@ -150,6 +151,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var state: AppState?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 鼠标停在按钮上 0.35 秒就显示说明（系统默认要等一秒多）
+        UserDefaults.standard.set(350, forKey: "NSInitialToolTipDelay")
         Task { @MainActor in WindowGuard.shared.install() }
     }
 
@@ -168,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state.selection = [pid]
             state.open(pid, tab: env["PAPER_TAB"])
             if (env["PAPER_SHOW_PDF"] != nil) != state.showPDF { state.togglePDF() }
+        if env["PAPER_IMMERSIVE"] != nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak state] in state?.immersive = true } }
             if let p = env["PAPER_CITE_PAGE"].flatMap(Int.init), let q = env["PAPER_CITE_QUOTE"], let pages = state.pages {
                 let c = pages.check(Citation(page: p, label: "", quote: q))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { state.jump(CiteTarget(page: c.page, range: c.range, found: c.range != nil)) }
@@ -303,6 +307,18 @@ struct RootView: View {
     @State private var showJobs = false
 
     var body: some View {
+        if state.immersive, state.detail != nil {
+            // 沉浸阅读：只留原文，铺满窗口；Esc 或右上角按钮退出
+            PDFPane()
+                .toolbar(.hidden, for: .windowToolbar)
+                .background(Color(nsColor: .windowBackgroundColor))
+                .background(EscKey { state.immersive = false })
+        } else {
+            main
+        }
+    }
+
+    var main: some View {
         NavigationSplitView {
             SidebarView().navigationSplitViewColumnWidth(min: 240, ideal: 300, max: 420)
         } detail: {
@@ -316,7 +332,10 @@ struct RootView: View {
             }
             ToolbarItemGroup {
                 if let pid = state.currentID, state.detail != nil {
-                    Button { state.togglePDF() } label: { Label("原文", systemImage: "doc.richtext") }.help("显示或隐藏原文（⇧⌘P）")
+                    Button { state.immersive = true } label: { Label("沉浸阅读", systemImage: "book.pages") }
+                        .help("沉浸阅读：原文铺满窗口，专心看论文（Esc 退出）")
+                    Button { state.togglePDF() } label: { Label(state.showPDF ? "收起原文" : "显示原文", systemImage: state.showPDF ? "sidebar.trailing" : "doc.text.magnifyingglass") }
+                        .help(state.showPDF ? "收起右侧的原文（⇧⌘P）" : "在右侧显示原文（⇧⌘P）")
                     Menu {
                         Button("编辑论文信息…") { state.sheet = .editMeta }
                         Button("重新获取全文") { state.fetchText() }.disabled(state.detail?.hasText == true)
@@ -396,5 +415,26 @@ struct WelcomeView: View {
             }
             Spacer()
         }.padding(30).frame(maxWidth: 940, alignment: .leading)
+    }
+}
+
+/// 监听 Esc：沉浸阅读时按 Esc 退出（PDF 视图拿着焦点时也能收到）
+struct EscKey: NSViewRepresentable {
+    var action: () -> Void
+    func makeNSView(context: Context) -> NSView {
+        let v = NSView()
+        context.coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { e in
+            if e.keyCode == 53 { DispatchQueue.main.async { context.coordinator.action() }; return nil }
+            return e
+        }
+        return v
+    }
+    func updateNSView(_ v: NSView, context: Context) { context.coordinator.action = action }
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+    final class Coordinator {
+        var action: () -> Void
+        var monitor: Any?
+        init(action: @escaping () -> Void) { self.action = action }
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
     }
 }

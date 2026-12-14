@@ -81,6 +81,10 @@ final class AppState: ObservableObject {
     /// 正在看的阅读对话
     @Published var currentThread = ""
     @Published var showPDF = true
+    /// 沉浸阅读：原文铺满窗口，Esc 退出
+    @Published var immersive = false {
+        didSet { if immersive { if !showPDF { showPDF = true }; ensurePDFForViewing() } }
+    }
     @Published var citeTarget: CiteTarget?
     @Published var search = ""
     @Published var statusFilter = ""
