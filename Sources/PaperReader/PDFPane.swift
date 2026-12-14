@@ -927,6 +927,14 @@ final class TransMark: PDFAnnotation {
     let barX: CGFloat
     let top: CGFloat, bottom: CGFloat
     static let tagW: CGFloat = 13, tagH: CGFloat = 10
+    /// 「译」字的轮廓（苹方中粗），只生成一次
+    static let glyphPath: CGPath? = {
+        let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 64, nil)
+        var chars: [UniChar] = Array("译".utf16)
+        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
+        guard CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count) else { return nil }
+        return CTFontCreatePathForGlyph(font, glyphs[0], nil)
+    }()
 
     init(lines: [CGRect]) {
         self.lines = lines
@@ -961,10 +969,17 @@ final class TransMark: PDFAnnotation {
         // 竖线顶端左侧的「译」字标签
         let tag = CGRect(x: barX - Self.tagW - 1, y: top - Self.tagH, width: Self.tagW, height: Self.tagH)
         NSBezierPath(roundedRect: tag, xRadius: 2.5, yRadius: 2.5).fill()
-        let font = NSFont.systemFont(ofSize: 7.6, weight: .bold)
-        let text = NSAttributedString(string: "译", attributes: [.font: font, .foregroundColor: NSColor.white])
-        let size = text.size()
-        text.draw(at: CGPoint(x: tag.midX - size.width / 2, y: tag.midY - size.height / 2 + 0.3))
+        // 「译」字用字形轮廓（矢量路径）填充，不走文字渲染：文字渲染在页面缓存里会按低分辨率栅格化，放大后发糊
+        if let glyph = Self.glyphPath {
+            let b = glyph.boundingBoxOfPath
+            let scale = min((tag.width - 3) / b.width, (tag.height - 2.6) / b.height)
+            var t = CGAffineTransform(translationX: tag.midX - b.midX * scale, y: tag.midY - b.midY * scale).scaledBy(x: scale, y: scale)
+            if let p = glyph.copy(using: &t) {
+                context.addPath(p)
+                context.setFillColor(NSColor.white.cgColor)
+                context.fillPath()
+            }
+        }
         NSGraphicsContext.restoreGraphicsState()
     }
 }
