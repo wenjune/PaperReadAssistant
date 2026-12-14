@@ -41,4 +41,4 @@
 - 论文概览（summary.txt，标题下和列表里显示）由 `afterAnswer` 根据阅读对话更新（_followup.md 的 overview 字段，和追问建议同一次杂活调用），只有问过问题的论文才有。重新回答用 `ChatMsg.asked / quote / customDisplay` 原样再问，图表提问带上原截图。
 - 多设备同步时，`threads.json`、`annotations.json`、`translations.json`、`log.json` 两边都改过时按内容合并（`Engine.mergeable / Engine.merge`，MultiDevice.swift）：对话按对话 id、消息按消息 id 合并，其余按 id 或时间合并；其他文件仍是修改时间新的为准、另一份放 .conflicts。只是查看不要写文件：没有保存过的对话用 `Engine.defaultThread`（"t_1" / "notes" / "links"，id 固定，两台设备能对上），第一次发消息时才保存。合并的代价：一边删掉的消息或对话，另一边还有的话会回来。
 - 原文的阅读位置按论文和原文/译文记在 UserDefaults 的 `pdfpos:<论文id>[:tr]`（`PDFKitView.Coordinator.savePosition / restorePosition`）。沉浸阅读是 `AppState.immersive`（RootView 只显示 PDFPane，`EscKey` 监听 Esc），界面自检 `PAPER_IMMERSIVE=1`。悬停提示的延迟在 `applicationDidFinishLaunching` 里设 `NSInitialToolTipDelay`。
-- 原文（PDF）上自己画的标记不要用文字渲染（NSAttributedString.draw 等），PDF 视图的页面缓存会把小字号文字按低分辨率栅格化、放大后发糊；文字用 `CTFontCreatePathForGlyph` 取轮廓当路径填充（见 `TransMark.glyphPath`）。界面图标用 SF Symbols。
+- 原文（PDF）上的小图形、文字、图标不要画在 PDFAnnotation 里：PDF 视图会把注释按低分辨率缓存，放大后发糊（文字和矢量路径都一样）。需要清晰的小图标放在 PDF 视图上方的界面层（`TransBadges`，跟着滚动、缩放重新摆放），注释里只画大面积的底色和线条。界面图标用 SF Symbols。自检 `PAPER_TEST_BADGES=1` 打印标签位置。

@@ -76,8 +76,33 @@ final class ReaderPDFView: PDFView {
 
     private var zoomMonitor: Any?
 
+    let badges = TransBadges()
+    private var badgeTokens: [NSObjectProtocol] = []
+
+    func layoutBadges() {
+        if badges.superview !== self { badges.frame = bounds; badges.autoresizingMask = [.width, .height]; addSubview(badges, positioned: .above, relativeTo: nil) }
+        badges.frame = bounds
+        badges.layout(in: self)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        layoutBadges()
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        badgeTokens.forEach { NotificationCenter.default.removeObserver($0) }
+        badgeTokens = []
+        if window != nil {
+            for name in [Notification.Name.PDFViewScaleChanged, .PDFViewPageChanged, .PDFViewDocumentChanged, .PDFViewDisplayModeChanged] {
+                badgeTokens.append(NotificationCenter.default.addObserver(forName: name, object: self, queue: .main) { [weak self] _ in self?.layoutBadges() })
+            }
+            if let clip = (subviews.first { $0 is NSScrollView } as? NSScrollView)?.contentView {
+                clip.postsBoundsChangedNotifications = true
+                badgeTokens.append(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in self?.layoutBadges() })
+            }
+        }
         if let m = zoomMonitor { NSEvent.removeMonitor(m); zoomMonitor = nil }
         guard window != nil else { return }
         // 滚轮事件由里面的滚动视图直接处理，到不了这个类，所以用事件监听：鼠标在原文上、按住 Control 或 Command 滚动时缩放
@@ -399,6 +424,8 @@ struct PDFKitView: NSViewRepresentable {
                 page.addAnnotation(mark)
                 added.append(mark)
             }
+            v.badges.reload(v)
+            v.layoutBadges()
         }
 
         /// 点到批注时打开它的编辑
@@ -920,21 +947,14 @@ struct AnnotTools: View {
 }
 
 
-/// 翻译标记：每一行淡淡的底色、左边一条竖线、竖线顶端一个「译」字标签。自己画（PDF 自带的文字注释字形会糊），颜色不透明，放大缩小都清楚
+/// 翻译标记：每一行淡淡的底色、左边一条竖线。竖线顶端的翻译标签不画在页面上（页面上的小图形会被按低分辨率缓存、放大后发糊），
+/// 而是由 `TransBadges` 在界面层按屏幕分辨率画，大小固定、始终清晰
 final class TransMark: PDFAnnotation {
     static let ink = NSColor(srgbRed: 0.27, green: 0.35, blue: 0.86, alpha: 1)
     let lines: [CGRect]
     let barX: CGFloat
     let top: CGFloat, bottom: CGFloat
     static let tagW: CGFloat = 13, tagH: CGFloat = 10
-    /// 「译」字的轮廓（苹方中粗），只生成一次
-    static let glyphPath: CGPath? = {
-        let font = CTFontCreateWithName("PingFangSC-Semibold" as CFString, 64, nil)
-        var chars: [UniChar] = Array("译".utf16)
-        var glyphs = [CGGlyph](repeating: 0, count: chars.count)
-        guard CTFontGetGlyphsForCharacters(font, &chars, &glyphs, chars.count) else { return nil }
-        return CTFontCreatePathForGlyph(font, glyphs[0], nil)
-    }()
 
     init(lines: [CGRect]) {
         self.lines = lines
@@ -953,7 +973,7 @@ final class TransMark: PDFAnnotation {
 
     /// 点到哪里："tag"（标签或竖线）、"line"（译过的文字）或不在标记上
     func hit(_ pt: CGPoint) -> String? {
-        if pt.x <= barX + 1.5, pt.x >= barX - Self.tagW - 2, pt.y >= bottom - 1, pt.y <= top + 1 { return "tag" }
+        if pt.x <= barX + 1.5, pt.x >= barX - 2.5, pt.y >= bottom - 1, pt.y <= top + 1 { return "tag" }
         return lines.contains { $0.insetBy(dx: -1, dy: -1).contains(pt) } ? "line" : nil
     }
 
@@ -966,20 +986,6 @@ final class TransMark: PDFAnnotation {
         // 左边的竖线
         Self.ink.setFill()
         NSBezierPath(roundedRect: CGRect(x: barX - 1, y: bottom - 0.5, width: 2, height: top - bottom + 1), xRadius: 1, yRadius: 1).fill()
-        // 竖线顶端左侧的「译」字标签
-        let tag = CGRect(x: barX - Self.tagW - 1, y: top - Self.tagH, width: Self.tagW, height: Self.tagH)
-        NSBezierPath(roundedRect: tag, xRadius: 2.5, yRadius: 2.5).fill()
-        // 「译」字用字形轮廓（矢量路径）填充，不走文字渲染：文字渲染在页面缓存里会按低分辨率栅格化，放大后发糊
-        if let glyph = Self.glyphPath {
-            let b = glyph.boundingBoxOfPath
-            let scale = min((tag.width - 3) / b.width, (tag.height - 2.6) / b.height)
-            var t = CGAffineTransform(translationX: tag.midX - b.midX * scale, y: tag.midY - b.midY * scale).scaledBy(x: scale, y: scale)
-            if let p = glyph.copy(using: &t) {
-                context.addPath(p)
-                context.setFillColor(NSColor.white.cgColor)
-                context.fillPath()
-            }
-        }
         NSGraphicsContext.restoreGraphicsState()
     }
 }
@@ -1006,6 +1012,63 @@ struct TransPopover: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.15)))
         .padding(6)
+    }
+}
+
+/// 原文上方透明的一层，放翻译标签：跟着页面滚动、缩放移动位置，但始终按屏幕分辨率绘制（矢量图标，不会糊）
+final class TransBadges: NSView {
+    final class Badge: NSView {
+        var onClick: () -> Void = {}
+        override var isFlipped: Bool { true }
+        override func draw(_ dirty: NSRect) {
+            let r = bounds.insetBy(dx: 0.5, dy: 0.5)
+            TransMark.ink.setFill()
+            NSBezierPath(roundedRect: r, xRadius: 3.5, yRadius: 3.5).fill()
+            // 系统的"翻译"矢量图标，白色
+            let cfg = NSImage.SymbolConfiguration(pointSize: r.height * 0.62, weight: .semibold).applying(.init(paletteColors: [.white]))
+            if let img = NSImage(systemSymbolName: "translate", accessibilityDescription: "译文")?.withSymbolConfiguration(cfg) {
+                let s = img.size
+                img.draw(in: CGRect(x: r.midX - s.width / 2, y: r.midY - s.height / 2, width: s.width, height: s.height))
+            }
+        }
+        override func mouseDown(with event: NSEvent) { onClick() }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override var isFlipped: Bool { false }
+    /// 只有标签本身接收点击，其余地方让给下面的原文
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let p = convert(point, from: superview)
+        return subviews.first { !$0.isHidden && $0.frame.contains(p) }
+    }
+
+    /// 页面上的翻译标记（重画标记时更新，滚动时不用再逐页去找）
+    var marks: [(PDFPage, TransMark)] = []
+
+    func reload(_ pdf: ReaderPDFView) {
+        marks = (pdf.document.map { doc in (0..<doc.pageCount).compactMap { doc.page(at: $0) } } ?? []).flatMap { page in
+            page.annotations.compactMap { $0 as? TransMark }.map { (page, $0) }
+        }
+    }
+
+    /// 按当前的滚动和缩放重新摆放标签
+    func layout(in pdf: ReaderPDFView) {
+        while subviews.count < marks.count { addSubview(Badge()) }
+        let visible = bounds
+        for (i, v) in subviews.enumerated() {
+            guard let b = v as? Badge, i < marks.count else { v.isHidden = true; continue }
+            let (page, m) = marks[i]
+            let anchor = convert(pdf.convert(CGPoint(x: m.barX, y: m.top), from: page), from: pdf)
+            let w: CGFloat = 20, h: CGFloat = 16
+            b.frame = CGRect(x: anchor.x - w - 3, y: anchor.y - h + 1, width: w, height: h)
+            b.isHidden = !visible.intersects(b.frame)
+            b.toolTip = "看译文"
+            b.onClick = { [weak pdf] in if let id = m.userName { pdf?.showTranslation(String(id.dropFirst(3)), near: m, on: page) } }
+            b.needsDisplay = true
+        }
+        if ProcessInfo.processInfo.environment["PAPER_TEST_BADGES"] != nil {
+            FileHandle.standardError.write(Data("BADGES marks=\(marks.count) frames=\(subviews.prefix(marks.count).map { "\($0.frame) hidden=\($0.isHidden)" }) bounds=\(bounds) super=\(String(describing: superview))\n".utf8))
+        }
     }
 }
 
