@@ -28,6 +28,8 @@ enum MarkdownRenderer {
         var size: CGFloat = 14
     }
 
+    /// 对话记录里研究者提问所在的文字范围（值是消息 id），提问导航据此定位
+    static let questionKey = NSAttributedString.Key("prQuestion")
     static let citeScheme = "prcite", revealScheme = "prreveal", actionScheme = "pract"
     static let placeholderRx = Rx(#"⟦C(\d+)⟧"#)
 
@@ -353,7 +355,9 @@ enum MarkdownRenderer {
             block.setWidth(8, type: .absoluteValueType, for: .padding, edge: .maxY)
             block.setContentWidth(content, type: .absoluteValueType)
             block.setWidth(block.leftMargin, type: .absoluteValueType, for: .margin, edge: .minX)
-            out.append(boxed(body, block: block))
+            let q = NSMutableAttributedString(attributedString: boxed(body, block: block))
+            q.addAttribute(questionKey, value: m.id, range: NSRange(location: 0, length: q.length))
+            out.append(q)
         }
         for (i, m) in msgs.enumerated() {
             if m.role == "user" {

@@ -43,3 +43,4 @@
 - 原文的阅读位置按论文和原文/译文记在 UserDefaults 的 `pdfpos:<论文id>[:tr]`（`PDFKitView.Coordinator.savePosition / restorePosition`）。沉浸阅读是 `AppState.immersive`（RootView 只显示 PDFPane，`EscKey` 监听 Esc），界面自检 `PAPER_IMMERSIVE=1`。悬停提示的延迟在 `applicationDidFinishLaunching` 里设 `NSInitialToolTipDelay`。
 - 原文（PDF）上的小图形、文字、图标不要画在 PDFAnnotation 里：PDF 视图会把注释按低分辨率缓存，放大后发糊（文字和矢量路径都一样）。需要清晰的小图标放在 PDF 视图上方的界面层（`TransBadges`，跟着滚动、缩放重新摆放），注释里只画大面积的底色和线条。界面图标用 SF Symbols。自检 `PAPER_TEST_BADGES=1` 打印标签位置。
 - 公式：`Sources/PaperReader/MathRenderer.swift` 把 LaTeX 排成原生富文本（不用 WebView）。`MarkdownRenderer.render` 先 `MathRenderer.extract` 把公式换成占位符 ⟦M序号⟧（避免 Markdown 解析吃掉 \( 和 _），排完再 `insert`。新的命令符号加到 `symbols / relations / functions`。
+- 提问导航：`renderChat` 给每个提问的文字加 `MarkdownRenderer.questionKey`（值是消息 id），`MarkdownView` 的 `jump` / `onVisibleQuestion` 负责跳转和报告当前提问，界面是 `QuestionNav`（PaperView.swift）。

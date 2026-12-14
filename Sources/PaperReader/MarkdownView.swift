@@ -115,6 +115,9 @@ struct MarkdownView: NSViewRepresentable {
     var onExplain: ((String) -> Void)?
     /// 对话记录里每条回答下面的操作（加入笔记、复制、重新回答、处理笔记草稿）：动作和消息 id
     var onAction: ((String, String) -> Void)?
+    /// 提问导航：跳到某个提问（id，换一次 token 跳一次）；滚动时报告当前看到的是哪个提问
+    var jump: (id: String, token: Int)? = nil
+    var onVisibleQuestion: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -141,6 +144,10 @@ struct MarkdownView: NSViewRepresentable {
         tv.displaysLinkToolTips = false
         scroll.documentView = tv
         context.coordinator.tv = tv
+        scroll.contentView.postsBoundsChangedNotifications = true
+        context.coordinator.scrollToken = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main) { [weak c = context.coordinator] _ in
+            c?.reportVisibleQuestion()
+        }
         return scroll
     }
 
@@ -155,6 +162,7 @@ struct MarkdownView: NSViewRepresentable {
             guard let c, c.isChat, let w = c.tv?.textContainer?.size.width, abs(w - 2 * (c.tv?.textContainer?.lineFragmentPadding ?? 5) - c.renderedWidth) > 4 else { return }
             c.rerender(scrollToTop: false)
         }
+        if let j = jump, j.token != c.jumpToken { c.jumpToken = j.token; DispatchQueue.main.async { c.scrollToQuestion(j.id) } }
         let fresh = c.identity != identity
         if fresh { c.identity = identity; c.revealed = [] }
         guard fresh || c.source != source || c.hadPages != (pages != nil) else { return }
@@ -183,6 +191,47 @@ struct MarkdownView: NSViewRepresentable {
         var history: NSAttributedString?
         var lastRender = Date.distantPast
         var pending: DispatchWorkItem?
+        var scrollToken: NSObjectProtocol?
+        var jumpToken = 0
+        var lastVisible = ""
+
+        deinit { if let scrollToken { NotificationCenter.default.removeObserver(scrollToken) } }
+
+        /// 每个提问在文本视图里的位置（y，从上往下）
+        func questionPositions() -> [(id: String, y: CGFloat)] {
+            guard let tv, let lm = tv.layoutManager, let box = tv.textContainer, let storage = tv.textStorage else { return [] }
+            var out: [(String, CGFloat)] = []
+            storage.enumerateAttribute(MarkdownRenderer.questionKey, in: NSRange(location: 0, length: storage.length)) { v, r, _ in
+                guard let id = v as? String else { return }
+                if out.last?.0 == id { return }
+                let g = lm.glyphRange(forCharacterRange: NSRange(location: r.location, length: 1), actualCharacterRange: nil)
+                out.append((id, lm.boundingRect(forGlyphRange: g, in: box).minY + tv.textContainerOrigin.y))
+            }
+            return out.map { (id: $0.0, y: $0.1) }
+        }
+
+        /// 滚到某个提问：问题停在可见区域顶部附近
+        func scrollToQuestion(_ id: String) {
+            guard let tv, let clip = tv.enclosingScrollView?.contentView, let y = questionPositions().first(where: { $0.id == id })?.y else { return }
+            let target = max(0, min(y - 14, tv.frame.height - clip.bounds.height))
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.25
+                clip.animator().setBoundsOrigin(NSPoint(x: 0, y: target))
+            }
+            tv.enclosingScrollView?.reflectScrolledClipView(clip)
+            lastVisible = id
+            parent?.onVisibleQuestion?(id)
+        }
+
+        /// 当前看到的是哪个提问：可见区域上部最后一个已经出现的提问
+        func reportVisibleQuestion() {
+            guard isChat, let cb = parent?.onVisibleQuestion, let clip = tv?.enclosingScrollView?.contentView else { return }
+            let top = clip.bounds.minY + clip.bounds.height * 0.3
+            let qs = questionPositions()
+            guard let cur = qs.last(where: { $0.y <= top })?.id ?? qs.first?.id, cur != lastVisible else { return }
+            lastVisible = cur
+            cb(cur)
+        }
 
         func throttledRerender() {
             guard pending == nil else { return }

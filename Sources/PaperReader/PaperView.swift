@@ -186,6 +186,10 @@ struct ChatPanel: View {
     /// 输入框上方的额外按钮（例如笔记的"一键整理"）
     var tools: AnyView? = nil
     @FocusState private var focused: Bool
+    /// 提问导航：要跳到的提问、当前看到的提问
+    @State private var jump: (id: String, token: Int)?
+    @State private var jumpToken = 0
+    @State private var visibleQuestion: String?
 
     var draft: Binding<String> { Binding(get: { state.drafts[thread.id] ?? "" }, set: { state.drafts[thread.id] = $0 }) }
 
@@ -200,7 +204,18 @@ struct ChatPanel: View {
                 } else {
                     MarkdownView(source: .chat(thread.messages, live: nil, note: "", dir: state.store.paperDir(pid)), pages: state.pages, identity: "\(pid)/\(thread.id)",
                                  onCite: state.jump, onAsk: state.ask, onExcerpt: { state.excerpt($0) }, onExplain: { state.explainSelection($0) },
-                                 onAction: { a, mid in state.messageAction(a, thread: thread.id, message: mid) })
+                                 onAction: { a, mid in state.messageAction(a, thread: thread.id, message: mid) },
+                                 jump: jump, onVisibleQuestion: { id in if visibleQuestion != id { visibleQuestion = id } })
+                    .overlay(alignment: .trailing) {
+                        let qs = thread.messages.filter { $0.role == "user" }
+                        if qs.count >= 2 {
+                            QuestionNav(questions: qs, current: visibleQuestion ?? qs.last?.id) { id in
+                                jumpToken += 1
+                                jump = (id, jumpToken)
+                            }
+                            .padding(.trailing, 14)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -302,6 +317,51 @@ struct ChatPanel: View {
         let t = draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || !state.quote.isEmpty else { return }
         if state.send(t, thread: thread.id) { draft.wrappedValue = "" }
+    }
+}
+
+/// 提问导航：对话右侧一列短横线，每条是一次提问；悬停显示问题，点一下跳过去。当前看到的那条更长、更亮
+struct QuestionNav: View {
+    var questions: [ChatMsg]
+    var current: String?
+    var go: (String) -> Void
+    @State private var hover: String?
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: questions.count > 24 ? 3 : 7) {
+            ForEach(questions) { q in
+                let on = q.id == current, h = q.id == hover
+                HStack(spacing: 8) {
+                    if h {
+                        Text(Self.preview(q))
+                            .font(.caption).lineLimit(2).frame(maxWidth: 260, alignment: .trailing)
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.12)))
+                            .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
+                            .transition(.opacity)
+                    }
+                    Capsule()
+                        .fill(on || h ? Color.accentColor : Color.secondary.opacity(0.45))
+                        .frame(width: on ? 22 : h ? 18 : 12, height: on ? 3 : 2.5)
+                }
+                .frame(height: 8)
+                .contentShape(Rectangle())
+                .onHover { inside in withAnimation(.easeOut(duration: 0.12)) { hover = inside ? q.id : (hover == q.id ? nil : hover) } }
+                .onTapGesture { go(q.id) }
+            }
+        }
+        .padding(.vertical, 10).padding(.horizontal, 6)
+        .background(Color(nsColor: .textBackgroundColor).opacity(hover == nil ? 0 : 0.6), in: RoundedRectangle(cornerRadius: 8))
+        .animation(.easeOut(duration: 0.15), value: current)
+        .help("提问导航：悬停看问题，点一下跳过去")
+    }
+
+    static func preview(_ q: ChatMsg) -> String {
+        var t = q.content
+        if t.hasPrefix("> "), let r = t.range(of: "\n\n") { t = String(t[r.upperBound...]) }
+        t = t.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? (q.image != nil ? "框选的图表" : "（引用提问）") : String(t.prefix(80))
     }
 }
 
